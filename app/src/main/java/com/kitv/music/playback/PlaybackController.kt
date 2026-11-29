@@ -722,7 +722,7 @@ class PlaybackController(
                                 appContext,
                                 songLabel,
                                 requested = claimedQuality.displayName,
-                                measured = "文件头未识别（可能是 AAC/M4A 等探头不认的容器），角标显示的仍是请求档位",
+                                measured = "文件头未识别，角标显示的仍是请求档位",
                             )
                         }
                     }

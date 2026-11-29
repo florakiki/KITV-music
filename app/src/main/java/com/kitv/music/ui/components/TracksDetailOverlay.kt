@@ -20,14 +20,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,13 +67,12 @@ fun TracksDetailOverlay(
     val playAllFocuser = remember { FocusRequester() }
     var focusedRow by remember { mutableStateOf(-1) }
     val songListState = rememberLazyListState()
-    // 按上回顶栏的入口（RootScreen 提供，当前是推荐 tab 时才有值）和空间搜索：
-    // 第二十八轮：原来这里只有 topBarFocus?.invoke()，非推荐 tab 时它是 null，
-    // 按上就被吃掉、哪都去不了——这就是按钮按上到不了顶栏的根因。改成跟搜索页 /
-    // 歌手页同一套：有入口走入口，没有就退回空间焦点搜索（moveFocus Up），让
-    // 焦点自己找到顶栏；还找不到才停住。
+    // 按上回顶栏的入口（RootScreen 提供，当前是推荐 tab 时才有值）：
+    // 第二十八轮改成没有入口就退回空间焦点搜索（moveFocus Up），想让焦点自己
+    // 找到顶栏——但歌单 tab 没有顶栏入口，空间搜索会越过浮层、落到浮层后面的
+    // 歌单网格页去（Yang 2026-11-29 报的漏焦点）。第三十九轮改回来：有入口走
+    // 入口，没有就停住吃键（焦点留在“全部播放”上），绝不做空间焦点搜索。
     val topBarFocus = LocalTopBarFocus.current
-    val focusManager = LocalFocusManager.current
     DisposableEffect(title) {
         val entry = OverlayEntry(
             key = "tracksDetail",
@@ -135,11 +132,11 @@ fun TracksDetailOverlay(
                     .onPreviewKeyEvent { e ->
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (e.key) {
-                            // 按上 → 回顶栏当前 tab（推荐 tab 才有入口）；没有入口就退回
-                            // 空间焦点搜索，让焦点自己找到顶栏，别漏到后面的歌单网格页去。
+                            // 按上 → 回顶栏当前 tab（推荐 tab 才有入口）；没有入口就停住
+                            // 吃键，焦点留在按钮上——绝不能退回空间焦点搜索（歌单 tab 没
+                            // 有顶栏入口，moveFocus(Up) 会越过浮层落到后面的歌单网格页）。
                             Key.DirectionUp -> {
-                                if (topBarFocus?.invoke() == true) return@onPreviewKeyEvent true
-                                focusManager.moveFocus(FocusDirection.Up)
+                                topBarFocus?.invoke()
                                 true
                             }
                             // 按下 → 回歌单第 0 行。
@@ -147,6 +144,11 @@ fun TracksDetailOverlay(
                                 entryFocuser.requestFocus()
                                 true
                             }
+                            // 左右 → 停住吃键：按钮左右在浮层里没有任何可聚焦目标，放行
+                            // 会走空间焦点搜索、可能越过浮层落到后面的歌单网格页去。
+                            // （不要在浮层根部拦左右键：曲目行按右要去到行尾的下载 / 加歌单
+                            // 按钮，那两个按钮是靠左右空间搜索到达的，根部拦了就点不到了。）
+                            Key.DirectionLeft, Key.DirectionRight -> true
                             else -> false
                         }
                     },
