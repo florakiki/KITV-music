@@ -2,6 +2,9 @@ package com.kitv.music.ui.recommend
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -630,7 +634,16 @@ private fun TrackCardRow(
 }
 
 /** 首页卡片网格里的卡片：封面按格子宽度自适应（正方形），下面是标题 + 副标题。
- *  titleMaxLines 默认 2 行（排行榜 / 推荐歌单网格）；首页两排海报行传 1，行高压一压。 */
+ *  titleMaxLines 默认 2 行（排行榜 / 推荐歌单网格）；首页两排海报行传 1，行高压一压。
+ *
+ *  整张卡带进视野（Yang 2026-11-29：1.0.6 只在底部加留白没修好，拉到底最后一排
+ *  标题还是被切）。根因：可聚焦的只有海报，焦点系统自动滚进视野的只是海报，
+ *  标题/副标题在可聚焦元素外面、还在屏幕外面，留白再大焦点滚动也不会多滚。
+ *  做法：外层 Column 挂 BringIntoViewRequester，海报获焦后晚 80ms 再请求把整张卡
+ *  （海报 + 标题 + 副标题）带进视野——晚这一下是等 Surface 自身的 bringIntoView
+ *  先落定，不然两边抢、最后停哪不一定。焦点框还是只画在海报上（TvFocusable 没动）。
+ *  LaunchedEffect(focused)：焦点 80ms 内移走就取消，不会把已经移走的焦点再滚回来。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GridAlbumCard(
   picURL: String?,
@@ -641,13 +654,26 @@ private fun GridAlbumCard(
   modifier: Modifier = Modifier,
   titleMaxLines: Int = 2,
 ) {
-  Column(modifier = Modifier.fillMaxWidth()) {
+  val cardBringIntoView = remember { BringIntoViewRequester() }
+  var focused by remember { mutableStateOf(false) }
+  LaunchedEffect(focused) {
+    if (focused) {
+      delay(80)
+      if (focused) runCatching { cardBringIntoView.bringIntoView() }
+    }
+  }
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .bringIntoViewRequester(cardBringIntoView),
+  ) {
     TvFocusable(
       onClick = onClick,
       modifier = Modifier
         .fillMaxWidth()
         .aspectRatio(1f)
-        .then(modifier),
+        .then(modifier)
+        .onFocusChanged { focused = it.hasFocus },
       shape = RoundedCornerShape(12.dp),
     ) {
       Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))) {

@@ -56,14 +56,14 @@ class UpdateManager(
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    /** Query GitHub for the latest release and compare against the installed version. Tries the
-     *  official api.github.com first, then GitHub proxies (for mainland China where the official
-     *  host is often blocked). */
+    /** Query GitHub for the latest release and compare against the installed version.
+     *  只走代理（Yang 2026-11-29 定）：官方 api.github.com 在国内慢不断，查更新会
+     *  卡在官方线上慢慢等；githubproxy.cc 在前、gh-proxy.com 在后，一个挂了自动换下一个。 */
     suspend fun check() {
         _state.value = UpdateState.Checking
         val apiUrl = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
-        // Official first, then proxies that can front api.github.com JSON.
-        val candidates = listOf(apiUrl) + API_PROXIES.map { it + apiUrl }
+        // 代理前缀代 api.github.com JSON，不再试官方地址。
+        val candidates = API_PROXIES.map { it + apiUrl }
         _state.value = withContext(Dispatchers.IO) {
             var lastError: String? = null
             for (url in candidates) {
@@ -93,13 +93,14 @@ class UpdateManager(
         }
     }
 
-    /** Stream the chosen APK into the app cache, reporting progress. Tries the official GitHub
-     *  download URL first, then each proxy in turn (mainland China fallback). */
+    /** Stream the chosen APK into the app cache, reporting progress.
+     *  只走代理（Yang 2026-11-29 定）：不再试官方下载地址；githubproxy.cc 在前、
+     *  gh-proxy.com 在后，一个挂了自动换下一个。 */
     suspend fun download(release: AppRelease) {
         _state.value = UpdateState.Downloading(0f)
         val dest = File(File(appContext.cacheDir, "update"), "kitv-music-${release.versionName}.apk")
-        // Official first, then proxies.
-        val candidates = listOf(release.apkUrl) + DOWNLOAD_PROXIES.map { it + release.apkUrl }
+        // 代理前缀代下载地址，不再试官方地址。
+        val candidates = DOWNLOAD_PROXIES.map { it + release.apkUrl }
         _state.value = withContext(Dispatchers.IO) {
             var lastError: String? = null
             for ((idx, url) in candidates.withIndex()) {
@@ -207,8 +208,9 @@ class UpdateManager(
         // GitHub proxy prefixes for mainland China (official host is often blocked/slow). Prefix
         // form: "<proxy>/https://github.com/...". 与 KITV 主 App 一模一样的两个（见 KITV
         // utils/GithubProxy.java，只用这两个）；如果一个挂了，manager 会失败换下一个。
-        // Download proxies front release binaries; API_PROXIES additionally proxy api.github.com
-        // JSON（githubproxy.cc 不能代 api 时 check() 那里本来就会失败换下一个，不用担心）。
+        // 更新只走代理、不再试官方地址（Yang 2026-11-29 定：官方在国内慢不断，查更新/
+        // 下载会卡在官方线上慢慢下）。Download proxies front release binaries;
+        // API_PROXIES additionally proxy api.github.com JSON.
         private val DOWNLOAD_PROXIES = listOf(
             "https://githubproxy.cc/",
             "https://gh-proxy.com/",
