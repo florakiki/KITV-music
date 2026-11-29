@@ -210,7 +210,10 @@ private fun RecommendGrid(
       state = gridState,
       modifier = Modifier.fillMaxSize().focusGroup()
         .onFocusChanged { if (it.hasFocus) gridFocused = true },
-      contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 32.dp),
+      // 底部留白 = 一张海报高 + 标题区（两行标题 + 副标题 + 间距）再加一点余量（Yang 2026-11-29 发现：
+      // 拉到底时最后一排（推荐歌单第二排）的海报露出来了、标题被屏幕底边切掉；32.dp 不够，
+      // 焦点滚到最后一排时只把海报滚进视野、标题还在外面。留白够一整卡高，最后一排才能完整拉上来。
+      contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = posterW + 100.dp),
       horizontalArrangement = Arrangement.spacedBy(14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
