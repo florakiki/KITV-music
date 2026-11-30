@@ -112,6 +112,52 @@ private val PlayerTextMuted = Color(0xFF8F978F)
 private val PlayerLyricActive = AppColors.BrandPrimary
 private val PlayerTrack = Color.White.copy(alpha = 0.22f)
 
+/** 播放页配色：深色（写实黑胶机 / 方封面）与浅色（白底海报）两套。浅色那套就是
+ *  1.0.14 之前那个播放页的配色（白底 + 深色字），按原样拿回来，别自己发挥。 */
+private class PlayerColors(
+  val bg: Color,
+  val text: Color,
+  val textSecondary: Color,
+  val textMuted: Color,
+  val lyricActive: Color,
+  val track: Color,
+  val trackFocused: Color,
+  val pillBg: Color,
+  val pillContent: Color,
+  // 填充态（播放键）：深色那套是绿底 + 深色字（1.0.15 设计图里发光的绿暂停键）；
+  // 浅色那套按 1.0.14 之前原样，播放键也是普通胶囊，不做绿底填充。
+  val filledPillBg: Color,
+  val filledPillContent: Color,
+)
+
+private val DarkPlayerColors = PlayerColors(
+  bg = PlayerBg,
+  text = PlayerText,
+  textSecondary = PlayerTextSecondary,
+  textMuted = PlayerTextMuted,
+  lyricActive = PlayerLyricActive,
+  track = PlayerTrack,
+  trackFocused = Color.White.copy(alpha = 0.45f),
+  pillBg = Color.White.copy(alpha = 0.12f),
+  pillContent = PlayerText,
+  filledPillBg = AppColors.AccentGreen,
+  filledPillContent = Color(0xFF101210),
+)
+
+private val LightPlayerColors = PlayerColors(
+  bg = AppColors.BgDeep,
+  text = AppColors.TextPrimary,
+  textSecondary = AppColors.TextSecondary,
+  textMuted = AppColors.TextMuted,
+  lyricActive = AppColors.LyricActive,
+  track = AppColors.Card,
+  trackFocused = AppColors.Card.copy(alpha = 0.9f),
+  pillBg = AppColors.NavInactiveBg,
+  pillContent = AppColors.TextPrimary,
+  filledPillBg = AppColors.NavInactiveBg,
+  filledPillContent = AppColors.TextPrimary,
+)
+
 @Composable
 fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   val controller = appContainer.playbackController
@@ -144,48 +190,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     if (wantsFocus) tryRequestFocus(playFocus)
   }
 
-  // 播放控件自动隐藏：空闲 5 秒隐藏进度条 + 控制栏。隐藏后 Compose 内没有焦点，按键只会落到
-  // Activity，所以在 Activity.dispatchKeyEvent 层拦截：方向键 / 确认键只负责唤出控件（吞掉该次
-  // 按键，避免确认键误触暂停）；返回、菜单、媒体键照常放行。
-  var controlsVisible by remember { mutableStateOf(true) }
-  // 手动隐藏（遥控器在控制栏上按一下方向键下）：和 5 秒自动隐藏分开记，免得自动隐藏逻辑一启动
-  // 就把手动隐藏顶掉（autoHide 关着时旧逻辑会无条件把 controlsVisible 顶回 true）。
-  var manualHidden by remember { mutableStateOf(false) }
-  var idleTick by remember { mutableStateOf(0) }
-  val autoHideActive = settings.autoHidePlayerControls && wantsFocus
-  LaunchedEffect(autoHideActive, controlsVisible, idleTick) {
-    if (!autoHideActive) {
-      if (!manualHidden) controlsVisible = true
-      return@LaunchedEffect
-    }
-    if (controlsVisible) {
-      delay(AUTO_HIDE_MS)
-      controlsVisible = false
-    }
-  }
-  androidx.compose.runtime.DisposableEffect(autoHideActive || manualHidden) {
-    val events = appContainer.events
-    // 唤出控件那一次按键的后续（长按重复 + 抬起）也吞掉，否则抬起时焦点已在播放键上会触发暂停。
-    var wakeKey: Int? = null
-    val interceptor: (android.view.KeyEvent) -> Boolean = interceptor@{ e ->
-      idleTick++
-      if (e.keyCode == wakeKey) {
-        if (e.action == android.view.KeyEvent.ACTION_UP) wakeKey = null
-        return@interceptor true
-      }
-      if (controlsVisible || e.keyCode !in WAKE_KEYS) return@interceptor false
-      if (e.action == android.view.KeyEvent.ACTION_DOWN) {
-        wakeKey = e.keyCode
-        controlsVisible = true
-        manualHidden = false
-        scope.launch { tryRequestFocus(playFocus) }
-      }
-      true
-    }
-    // 手动隐藏后也要装拦截器，否则方向键/确认键唤不回来（旧逻辑只在自动隐藏开着时装）。
-    if (autoHideActive || manualHidden) events.keyInterceptor = interceptor
-    onDispose { if (events.keyInterceptor === interceptor) events.keyInterceptor = null }
-  }
+  // 底部控制栏一直显示（1.0.18，Yang 2026-11-30）：1.0.17 电视上底部只剩一条波形线，
+  // 进度条/时间/Master/控制按钮全被 5 秒自动隐藏藏掉了。改成底部一整排常驻显示，不再藏；
+  // “控件自动隐藏”那个开关还留在设置里（不动它），但播放页底部不再被它藏掉。手动隐藏
+  // （控制栏上按方向键下）也一并去掉，免得误触藏掉又找不回来。
 
   BackHandler(enabled = true) {
     when {
@@ -220,12 +228,16 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     return
   }
 
-  Box(modifier = modifier.fillMaxSize().background(PlayerBg)) {
-    CoverBackdrop(picURL = track?.picURL)
+  // 播放页样式（1.0.18）：白底海报是浅色（1.0.14 之前那个），方封面/写实黑胶机是深色。
+  val isPoster = settings.playerStyle == PlayerStyle.POSTER
+  val colors = if (isPoster) LightPlayerColors else DarkPlayerColors
+
+  Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
+    CoverBackdrop(picURL = track?.picURL, light = isPoster)
 
     if (track == null) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text("暂无播放", color = PlayerTextSecondary)
+        Text("暂无播放", color = colors.textSecondary)
       }
       return@Box
     }
@@ -237,7 +249,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
           Text(
             track.name,
-            color = PlayerText,
+            color = colors.text,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -245,7 +257,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
           )
           Text(
             track.singer,
-            color = PlayerTextSecondary,
+            color = colors.textSecondary,
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -262,31 +274,42 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             state.positionMs,
             lyricSize = lyricSize,
             showTranslation = settings.showLyricTranslation,
+            colors = colors,
             modifier = Modifier.fillMaxWidth().weight(1f),
           )
         }
 
         Spacer(Modifier.width(36.dp))
 
-        // 右侧播放样式（1.0.17，设置 → 显示 → 播放页样式）：写实黑胶机（默认，渲染图底座 +
-        // 转动黑胶 + 固定封面）/ 方封面（1.0.14 之前的大方封面）。位置大小不变（coverSize）。
+        // 右侧播放样式（1.0.18，设置 → 显示 → 播放页样式）：白底海报（默认）/ 方封面 /
+        // 写实黑胶机。位置大小不变（coverSize）。
         Box(
           modifier = Modifier.size(coverSize),
           contentAlignment = Alignment.Center,
         ) {
-          if (settings.playerStyle == PlayerStyle.SQUARE_COVER) {
-            // 方封面：1.0.14 之前那个样子，一张大方封面，不转、不带黑胶不带唱机。
-            com.kitv.music.ui.components.Artwork(
-              track.picURL,
-              modifier = Modifier.fillMaxSize(),
-              shape = RoundedCornerShape(20.dp),
-            )
-          } else {
-            Turntable(
-              picURL = track.picURL,
-              isPlaying = state.isPlaying,
-              modifier = Modifier.fillMaxSize(),
-            )
+          when (settings.playerStyle) {
+            PlayerStyle.POSTER -> {
+              // 白底海报（默认，1.0.14 之前那个）：右边一张大方封面海报。
+              PosterCover(
+                picURL = track.picURL,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
+            PlayerStyle.SQUARE_COVER -> {
+              // 方封面：1.0.17 那个样子，深色底 + 一张大方封面，不转、不带黑胶不带唱机。
+              com.kitv.music.ui.components.Artwork(
+                track.picURL,
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(20.dp),
+              )
+            }
+            PlayerStyle.TURNTABLE -> {
+              Turntable(
+                picURL = track.picURL,
+                isPlaying = state.isPlaying,
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
           }
         }
       }
@@ -298,8 +321,8 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         level = audioLevel,
         modifier = Modifier.fillMaxWidth().height(40.dp),
       )
-      AnimatedVisibility(visible = controlsVisible) {
-        Column {
+      // 底部一整排常驻显示（1.0.18）：进度条 + 控制栏一直显示，不再包 AnimatedVisibility。
+      Column {
           Spacer(Modifier.height(6.dp))
           ProgressBar(
             state.positionMs,
@@ -307,6 +330,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             onSeek = { controller.seekTo(it) },
             focusRequester = progressFocus,
             downFocusRequester = playFocus,
+            colors = colors,
           )
           Spacer(Modifier.height(14.dp))
           val audioSpec by controller.audioSpec.collectAsState()
@@ -349,13 +373,11 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             },
             onShowQueue = { showMvQueue = true },
             onTuneClick = { showEqDialog = true },
-            // 控制栏上按一下方向键下：隐藏整栏，再按任意方向键/确认键唤回。
-            onHideControls = { controlsVisible = false; manualHidden = true },
             playFocusRequester = playFocus,
             progressFocusRequester = progressFocus,
+            colors = colors,
           )
         }
-      }
     }
 
     MvQueueDrawer(
@@ -461,10 +483,9 @@ private fun TransportBar(
   onMv: () -> Unit,
   onShowQueue: () -> Unit,
   onTuneClick: () -> Unit,
-  // 遥控器在控制栏上按一下方向键下，隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
-  onHideControls: () -> Unit = {},
   playFocusRequester: FocusRequester? = null,
   progressFocusRequester: FocusRequester? = null,
+  colors: PlayerColors = DarkPlayerColors,
 ) {
   val track = state.currentTrack
   val faved = track?.let { t -> love.tracks.any { it.id == t.id } } ?: false
@@ -482,17 +503,12 @@ private fun TransportBar(
   // 音质标签只在成功播放过后才有（第一首就失败时没有），两侧的跳转按有无标签切换。
   val hasQuality = state.quality != null
 
-  // 向下拦住（控制栏在最底部），向上统一回进度条。
-  // 在控制栏上按一下方向键下：隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
+  // 向下拦住（控制栏在最底部），向上统一回进度条。1.0.18：控制栏上按方向键下不再隐藏整栏，
+  // 底部一整排常驻显示。
   Box(
     modifier = Modifier.fillMaxWidth().focusProperties {
       down = FocusRequester.Cancel
       if (progressFocusRequester != null) up = progressFocusRequester
-    }.onPreviewKeyEvent { e ->
-      if (e.key == Key.DirectionDown && e.type == KeyEventType.KeyDown) {
-        onHideControls()
-        true
-      } else false
     },
   ) {
     Row(
@@ -504,6 +520,7 @@ private fun TransportBar(
         Icons.Filled.Tune,
         onClick = onTuneClick,
         focusRequester = tuneFocus,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = FocusRequester.Cancel
           right = if (hasQuality) qualityFocus else repeatFocus
@@ -526,7 +543,7 @@ private fun TransportBar(
         audioSpec?.let { spec ->
           Text(
             spec.displayText,
-            color = PlayerTextMuted,
+            color = colors.textMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
           )
@@ -548,6 +565,7 @@ private fun TransportBar(
         active = true,
         focusRequester = repeatFocus,
         onClick = onCycleRepeat,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = if (hasQuality) qualityFocus else tuneFocus
           right = prevFocus
@@ -557,6 +575,7 @@ private fun TransportBar(
         Icons.Filled.SkipPrevious,
         focusRequester = prevFocus,
         onClick = onPrev,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = repeatFocus
           right = playFocus
@@ -568,6 +587,7 @@ private fun TransportBar(
         focusRequester = playFocus,
         filled = true,
         onClick = onTogglePlay,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = prevFocus
           right = nextFocus
@@ -577,6 +597,7 @@ private fun TransportBar(
         Icons.Filled.SkipNext,
         focusRequester = nextFocus,
         onClick = onNext,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = playFocus
           right = faveFocus
@@ -587,6 +608,7 @@ private fun TransportBar(
         active = faved,
         focusRequester = faveFocus,
         onClick = onToggleFav,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = nextFocus
           right = mvFocus
@@ -600,8 +622,8 @@ private fun TransportBar(
     ) {
       TvPill(
         onClick = onMv,
-        containerColor = Color.White.copy(alpha = 0.12f),
-        contentColor = PlayerText,
+        containerColor = colors.pillBg,
+        contentColor = colors.pillContent,
         focusRequester = mvFocus,
         modifier = Modifier.focusProperties {
           left = faveFocus
@@ -615,6 +637,7 @@ private fun TransportBar(
         Icons.AutoMirrored.Filled.QueueMusic,
         focusRequester = queueFocus,
         onClick = onShowQueue,
+        colors = colors,
         modifier = Modifier.focusProperties {
           left = mvFocus
           right = FocusRequester.Cancel
@@ -624,17 +647,6 @@ private fun TransportBar(
   }
 }
 
-private const val AUTO_HIDE_MS = 5_000L
-/** 控件隐藏时用来唤出控件的键：方向键 + 确认键。 */
-private val WAKE_KEYS = setOf(
-  android.view.KeyEvent.KEYCODE_DPAD_UP,
-  android.view.KeyEvent.KEYCODE_DPAD_DOWN,
-  android.view.KeyEvent.KEYCODE_DPAD_LEFT,
-  android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
-  android.view.KeyEvent.KEYCODE_DPAD_CENTER,
-  android.view.KeyEvent.KEYCODE_ENTER,
-  android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
-)
 private const val SCRUB_TAP_MS = 220L
 private const val SCRUB_TAP_STEP_MS = 5_000L
 private const val SCRUB_BASE_PER_SEC = 6_000f
@@ -650,6 +662,7 @@ private fun ProgressBar(
   onSeek: (Long) -> Unit,
   focusRequester: FocusRequester,
   downFocusRequester: FocusRequester,
+  colors: PlayerColors = DarkPlayerColors,
 ) {
   var focused by remember { mutableStateOf(false) }
   var scrubDir by remember { mutableStateOf(0) }
@@ -732,7 +745,7 @@ private fun ProgressBar(
         .fillMaxWidth()
         .height(if (focused) 6.dp else 3.dp)
         .clip(RoundedCornerShape(3.dp))
-        .background(if (focused) Color.White.copy(alpha = 0.45f) else PlayerTrack),
+        .background(if (focused) colors.trackFocused else colors.track),
     ) {
       Box(
         modifier = Modifier
@@ -744,11 +757,11 @@ private fun ProgressBar(
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
       Text(
         fmt(shownMs),
-        color = if (focused) AppColors.AccentGreen else PlayerTextMuted,
+        color = if (focused) AppColors.AccentGreen else colors.textMuted,
         fontSize = 11.sp,
         fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
       )
-      Text(fmt(durationMs), color = PlayerTextMuted, fontSize = 11.sp)
+      Text(fmt(durationMs), color = colors.textMuted, fontSize = 11.sp)
     }
   }
 }
@@ -759,10 +772,11 @@ private fun LyricPane(
   positionMs: Long,
   lyricSize: com.kitv.music.data.store.LyricSize,
   showTranslation: Boolean,
+  colors: PlayerColors = DarkPlayerColors,
   modifier: Modifier = Modifier,
 ) {
   if (lyrics.isEmpty()) {
-    Box(modifier, contentAlignment = Alignment.Center) { Text("暂无歌词", color = PlayerTextMuted) }
+    Box(modifier, contentAlignment = Alignment.Center) { Text("暂无歌词", color = colors.textMuted) }
     return
   }
   val active = LyricParser.activeIndex(positionMs / 1000.0, lyrics)
@@ -784,7 +798,7 @@ private fun LyricPane(
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
           line.text,
-          color = if (isActive) PlayerLyricActive else PlayerTextSecondary,
+          color = if (isActive) colors.lyricActive else colors.textSecondary,
           fontSize = if (isActive) lyricSize.activeSp.sp else lyricSize.inactiveSp.sp,
           // 显式行高：默认行高跟不上大字号，长歌词换行时上下两行会重叠（#21）。
           lineHeight = ((if (isActive) lyricSize.activeSp else lyricSize.inactiveSp) * 1.3f).sp,
@@ -795,7 +809,7 @@ private fun LyricPane(
         line.translation?.takeIf { showTranslation }?.let {
           Text(
             it,
-            color = if (isActive) PlayerLyricActive.copy(alpha = 0.7f) else PlayerTextMuted,
+            color = if (isActive) colors.lyricActive.copy(alpha = 0.7f) else colors.textMuted,
             fontSize = lyricSize.translationSp.sp,
             lineHeight = (lyricSize.translationSp * 1.3f).sp,
             textAlign = TextAlign.Center,
@@ -815,16 +829,18 @@ private fun IconPill(
   focusRequester: FocusRequester? = null,
   modifier: Modifier = Modifier,
   filled: Boolean = false,
+  colors: PlayerColors = DarkPlayerColors,
   onClick: () -> Unit,
 ) {
-  // 1.0.15 深色播放页：按钮是深色半透明底 + 浅色图标；播放键是绿底（设计图里发光的绿暂停键）。
+  // 深色播放页：按钮是深色半透明底 + 浅色图标；播放键是绿底（设计图里发光的绿暂停键）。
+  // 浅色播放页（白底海报）：按钮按 1.0.14 之前原样，普通胶囊色，播放键也不做绿底填充。
   TvPill(
     onClick = onClick,
     modifier = modifier,
     shape = androidx.compose.foundation.shape.CircleShape,
     contentPadding = androidx.compose.foundation.layout.PaddingValues(if (large) 14.dp else 10.dp),
-    containerColor = if (filled) AppColors.AccentGreen else Color.White.copy(alpha = 0.12f),
-    contentColor = if (filled) Color(0xFF101210) else PlayerText,
+    containerColor = if (filled) colors.filledPillBg else colors.pillBg,
+    contentColor = if (filled) colors.filledPillContent else colors.pillContent,
     selected = active,
     focusRequester = focusRequester,
   ) {
@@ -973,7 +989,7 @@ private fun QueueRow(
 // ============== Cover backdrop =================================================================
 
 @Composable
-private fun CoverBackdrop(picURL: String?) {
+private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
   Box(modifier = Modifier.fillMaxSize()) {
     if (!picURL.isNullOrBlank()) {
       val context = androidx.compose.ui.platform.LocalContext.current
@@ -989,27 +1005,61 @@ private fun CoverBackdrop(picURL: String?) {
         modifier = Modifier.fillMaxSize(),
         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
       )
-      // 1.0.15（Yang 2026-11-30）：背景改深色（按 player-live.jpg）。黑遮罩代替白遮罩；
-      // 底部跟着封面颜色“隐隐约约”保留：全屏黑遮罩 0.70 + 上下渐变（顶部 0.15、底部
-      // 0.30），底部封面颜色约透 21%、顶部约透 25%，歌名歌词在深底上用浅色字。
-      Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.70f)))
-      Box(
-        modifier = Modifier.fillMaxSize().background(
-          Brush.verticalGradient(
-            0f to Color.Black.copy(alpha = 0.15f),
-            0.28f to Color.Transparent,
-            0.72f to Color.Transparent,
-            1f to Color.Black.copy(alpha = 0.30f),
+      if (light) {
+        // 白底海报（1.0.14 之前原样）：白遮罩 0.72 + BgDeep 竖向渐变（顶部 0.55、
+        // 底部 0.72，中间透明），模糊封面只隐隐透出来，歌名歌词用深色字。
+        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.72f)))
+        Box(
+          modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+              0f to AppColors.BgDeep.copy(alpha = 0.55f),
+              0.5f to Color.Transparent,
+              1f to AppColors.BgDeep.copy(alpha = 0.72f),
+            ),
           ),
-        ),
-      )
+        )
+      } else {
+        // 1.0.15（Yang 2026-11-30）：背景改深色（按 player-live.jpg）。黑遮罩代替白遮罩；
+        // 底部跟着封面颜色“隐隐约约”保留：全屏黑遮罩 0.70 + 上下渐变（顶部 0.15、底部
+        // 0.30），底部封面颜色约透 21%、顶部约透 25%，歌名歌词在深底上用浅色字。
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.70f)))
+        Box(
+          modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+              0f to Color.Black.copy(alpha = 0.15f),
+              0.28f to Color.Transparent,
+              0.72f to Color.Transparent,
+              1f to Color.Black.copy(alpha = 0.30f),
+            ),
+          ),
+        )
+      }
     } else {
       Box(
         modifier = Modifier.fillMaxSize().background(
-          Brush.verticalGradient(listOf(Color(0xFF1C1F1C), PlayerBg)),
+          Brush.verticalGradient(
+            listOf(
+              if (light) AppColors.BgPanel else Color(0xFF1C1F1C),
+              if (light) AppColors.BgDeep else PlayerBg,
+            ),
+          ),
         ),
       )
     }
+  }
+}
+
+/** 白底海报（默认，1.0.14 之前那个播放页）：右边一张大方封面海报。
+ *  16:18：海报透明度 80%（只留 20% 不透明），透过它能清楚看到海报底部——
+ *  封面只留一点淡淡的影像，背后的模糊背景透出来。 */
+@Composable
+private fun PosterCover(picURL: String?, modifier: Modifier = Modifier) {
+  Box(modifier = modifier, contentAlignment = Alignment.Center) {
+    com.kitv.music.ui.components.Artwork(
+      picURL,
+      modifier = Modifier.fillMaxSize().alpha(0.20f),
+      shape = RoundedCornerShape(20.dp),
+    )
   }
 }
 
@@ -1035,13 +1085,17 @@ private class VinylPalette(
   val glowStrength: Float = 1f,
 )
 
-// 写实黑胶（1.0.17）：暖调深棕黑，跟渲染图底座的暖光对上；外圈带暖金描边，像真唱片的金属边。
+// 写实黑胶（1.0.17 黑底座 + 1.0.18 改回黑色）：盘面是黑色的，跟“晚潮”图里一样黑；
+// 1.0.17 那版 body 渐变收到 0xFF4A3520（棕）、描边是暖金 0xFFC9A26B，电视上整个盘面
+// 泛棕铜色、太黄了。1.0.18 改回黑：底色到边缘都是黑色系，只留一点淡淡的暖色高光。
+// 16:19 自然一点：径向渐变再收敛（边缘 0xFF1E → 0xFF17），盘面黑得更匀，光泽交给
+// 左上那道暖光，不靠盘面自己往边缘亮。
 private val PhotoVinylPalette = VinylPalette(
-  base = Color(0xFF181210),
-  body = listOf(Color(0xFF0F0D0B), Color(0xFF251A12), Color(0xFF4A3520)),
-  rim = Color(0xFFC9A26B),
+  base = Color(0xFF0A0A0A),
+  body = listOf(Color(0xFF0A0A0A), Color(0xFF101010), Color(0xFF171717)),
+  rim = Color(0xFF3D3D3D),
   glow = Color(0xFFFFE0B0),
-  glowStrength = 0.35f,
+  glowStrength = 0.12f,
 )
 
 @Composable
@@ -1093,22 +1147,25 @@ private fun Turntable(
       ) {
         VinylGrooves(palette, modifier = Modifier.fillMaxSize())
       }
-      // 1b) 暖色反光（不动）：斜着的一道暖光，纹路看着有金属光泽；光跟着灯走，不跟着纹路转
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .clip(circle)
-          .background(
-            Brush.linearGradient(
-              0.00f to Color.Transparent,
-              0.28f to Color(0xFFFFD9A8).copy(alpha = 0.30f),
-              0.42f to Color(0xFFFFD9A8).copy(alpha = 0.10f),
-              0.58f to Color.Transparent,
-              0.80f to Color(0xFFFFD9A8).copy(alpha = 0.06f),
-              1.00f to Color.Transparent,
-            ),
+      // 1b) 暖色反光（不动）：左上打过来的暖光，柔和的径向光晕，光跟着灯走，不跟着纹路转。
+      // 16:19 自然一点：1.0.17 那道斜向 linearGradient 条带边缘太实、还有第二道光带，
+      // 像贴上去的，看着假；改成左上柔和径向暖光（跟底座图暖光左上的方向一致），中心
+      // alpha 0.10 向外慢慢淡到 0，只留淡淡的一点，盘面还是黑的。
+      androidx.compose.foundation.Canvas(
+        modifier = Modifier.fillMaxSize().clip(circle),
+      ) {
+        drawCircle(
+          brush = Brush.radialGradient(
+            0.00f to Color(0xFFFFD9A8).copy(alpha = 0.10f),
+            0.45f to Color(0xFFFFD9A8).copy(alpha = 0.04f),
+            1.00f to Color.Transparent,
+            center = Offset(size.width * 0.28f, size.height * 0.22f),
+            radius = size.minDimension * 0.80f,
           ),
-      )
+          radius = size.minDimension / 2f,
+          center = center,
+        )
+      }
       // 1c) 封面（不动，贴中间当标签）：直径是黑胶的 0.44，跟“晚潮”图里的比例一样
       Box(
         modifier = Modifier
@@ -1147,14 +1204,15 @@ private fun TonearmOverlay(modifier: Modifier = Modifier) {
       for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
     }
     // 影子：光从左上打过来，影子往右下偏一点，落在黑胶上
+    // 16:19 自然一点：影子调淡（0.30 → 0.18）、笔触放宽一点，别像第二根粗黑臂管。
     val shadow = Path().apply {
       moveTo(pts[0].x + 5.dp.toPx(), pts[0].y + 7.dp.toPx())
       for (i in 1 until pts.size) lineTo(pts[i].x + 5.dp.toPx(), pts[i].y + 7.dp.toPx())
     }
     drawPath(
       shadow,
-      color = Color.Black.copy(alpha = 0.30f),
-      style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+      color = Color.Black.copy(alpha = 0.18f),
+      style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
     // 臂管：深底 + 亮面高光（高光往左上偏一点）
     drawPath(
@@ -1165,8 +1223,8 @@ private fun TonearmOverlay(modifier: Modifier = Modifier) {
     translate(left = (-1.5).dp.toPx(), top = (-1.5).dp.toPx()) {
       drawPath(
         path,
-        color = Color(0xFFE8E8E8),
-        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        color = Color(0xFFCFCFCF),
+        style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
       )
     }
     // 唱头壳：顺着臂的末端方向一小块黑壳 + 上面一道灰边
@@ -1220,10 +1278,12 @@ private fun VinylGrooves(palette: VinylPalette, modifier: Modifier) {
     for (i in 0 until grooveCount) {
       val frac = i / (grooveCount - 1).toFloat()
       val r = innerRadius + (outerRadius - innerRadius) * frac
-      val alpha = 0.20f + 0.10f * ((i % 5) / 5f)
+      // 1.0.18：盘面改回黑色后，黑纹路在黑底上看不见了，改成淡淡的白色细圈（像真黑胶反光
+      // 的纹路），alpha 放小一点，别看着像划痕。
+      val alpha = 0.05f + 0.08f * ((i % 5) / 5f)
       val w = (if (i % 9 == 0) 1.2.dp.toPx() else 0.6.dp.toPx()) * baseScale
       drawCircle(
-        color = Color.Black.copy(alpha = alpha),
+        color = Color.White.copy(alpha = alpha),
         radius = r,
         center = center,
         style = androidx.compose.ui.graphics.drawscope.Stroke(width = w),
@@ -1234,22 +1294,23 @@ private fun VinylGrooves(palette: VinylPalette, modifier: Modifier) {
     for (frac in listOf(0.60f, 0.75f, 0.88f)) {
       val r = innerRadius + (outerRadius - innerRadius) * frac
       drawCircle(
-        color = Color.Black.copy(alpha = 0.28f),
+        color = Color.White.copy(alpha = 0.10f),
         radius = r,
         center = center,
         style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx() * baseScale),
       )
     }
 
+    // 16:19 自然一点：内外描边都调淡（0.45/0.55 → 0.30/0.35），别像画上去的轮廓线。
     drawCircle(
-      color = palette.rim.copy(alpha = 0.45f),
+      color = palette.rim.copy(alpha = 0.30f),
       radius = innerRadius + 2.dp.toPx() * baseScale,
       center = center,
       style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx() * baseScale),
     )
 
     drawCircle(
-      color = palette.rim.copy(alpha = 0.55f),
+      color = palette.rim.copy(alpha = 0.35f),
       radius = outerRadius - 1.dp.toPx() * baseScale,
       center = center,
       style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx() * baseScale),
