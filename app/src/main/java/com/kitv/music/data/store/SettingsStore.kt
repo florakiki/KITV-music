@@ -49,11 +49,11 @@ data class Settings(
      *  关了就是纯直通、不加增益。硬件直通开着时增益被绕过、不生效。 */
     val gainEnabled: Boolean = true,
     val showLyricTranslation: Boolean = true,
-    val lyricSize: LyricSize = LyricSize.STANDARD,
+    val lyricSize: LyricSize = LyricSize.LARGE,
     val vinylColor: VinylColor = VinylColor.GREEN,
     /** Player screen: hide progress bar + transport after a few idle seconds; any D-pad / OK key
-     *  brings them back. Off by default. */
-    val autoHidePlayerControls: Boolean = false,
+     *  brings them back. On by default (1.0.15, Yang 2026-11-30). */
+    val autoHidePlayerControls: Boolean = true,
     /** 显示调试信息: app-wide switch for diagnostic UI (off by default). Currently: the player's
      *  status line (正在获取播放地址 / 播放失败已跳过 / 已换音源 …). Gate future debug UI on it too. */
     val showDebugInfo: Boolean = false,

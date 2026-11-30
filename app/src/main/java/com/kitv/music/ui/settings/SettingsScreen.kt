@@ -23,8 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -89,6 +93,7 @@ import com.kitv.music.ui.components.TvTextFieldHost
 import com.kitv.music.ui.theme.AppColors
 import com.kitv.music.playback.update.UpdateState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -102,6 +107,9 @@ fun SettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 1.0.15 第 4 件：顶行获焦后显式带进视野（左右两栏各一个）。
+    val topLeftBring = bringIntoViewOnFocusModifier()
+    val topRightBring = bringIntoViewOnFocusModifier()
     val settings by appContainer.settingsStore.settings.collectAsState()
     val scripts by appContainer.scriptStore.scripts.collectAsState()
     var url by remember { mutableStateOf("") }
@@ -233,6 +241,7 @@ fun SettingsScreen(
             // 8 tiers including extended (hires/atmos/master) — wrap so they fit on any TV width.
             // Each pill carries a small icon to make the tier intent scannable in one glance.
             androidx.compose.foundation.layout.FlowRow(
+                modifier = topLeftBring,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -457,7 +466,7 @@ fun SettingsScreen(
             ) {
                 GroupCard("歌单") {
         Section("歌单备份") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = topRightBring, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvPill(
                     onClick = {
                         scope.launch {
@@ -512,11 +521,7 @@ fun SettingsScreen(
             status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
         }
 
-        SyncSection()
-
-                }
-                GroupCard("音源") {
-        // 自定义音源（卡片标题就是“音源”，不再另起小节标题；输入框的 placeholder 就是说明）。
+        Section("自定义音源") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TvTextFieldHost(modifier = Modifier.weight(1f), shape = RoundedCornerShape(4.dp)) { fieldModifier ->
                     OutlinedTextField(
@@ -569,7 +574,6 @@ fun SettingsScreen(
                     Icon(Icons.Filled.QrCode2, contentDescription = "扫码导入", modifier = Modifier.size(22.dp))
                 }
             }
-            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
 
             Spacer(Modifier.padding(top = 6.dp))
             if (scripts.isEmpty()) {
@@ -616,6 +620,11 @@ fun SettingsScreen(
                 }
             }
         }
+
+                }
+                GroupCard("音源") {
+        SyncSection()
+                }
 
                 GroupCard("关于") {
         Section("调试") {
@@ -878,7 +887,7 @@ private fun UpdateSection() {
     // re-attaches to wherever it got to when the user comes back.
     // Note: auto-launching the installer on download-complete is handled globally in RootScreen.
 
-    Section("检查更新") {
+    Section("检查更新", modifier = bringIntoViewOnFocusModifier()) {
         Text("当前版本 v${mgr.currentVersion}（${mgr.flavorLabel}）", color = AppColors.TextSecondary, fontSize = 13.sp)
 
         // Status line — plain text, no focusable, so it can freely swap per state.
@@ -1133,11 +1142,38 @@ private fun GroupCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun Section(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, color = AppColors.AccentGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         content()
     }
+}
+
+/**
+ * 1.0.15（第 4、5 件）：显式把获焦的行带进视野。
+ * 根因：设置页只靠 tv-material Surface 自带的 bringIntoView，页面边缘靠不住——
+ * 顶行从顶栏按「下」回来（程序化 requestFocus）和底部更新行按到时，经常不滚，
+ * 顶行/更新行就留在视野外面。做法跟 1.0.8 首页最后一排一样：获焦后晚 80ms 再显
+ * 式请求一次，等 Surface 自身那一下先落定；80ms 后还落着焦点才滚，免得用户已
+ * 经移走了还把页面拽回来。只加滚动，不动 1.0.13 的焦点逻辑（up/down/focusRestore）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun bringIntoViewOnFocusModifier(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    var hasFocus by remember { mutableStateOf(false) }
+    return Modifier
+        .bringIntoViewRequester(requester)
+        .onFocusChanged { state ->
+            hasFocus = state.hasFocus
+            if (state.hasFocus) {
+                scope.launch {
+                    delay(80)
+                    if (hasFocus) runCatching { requester.bringIntoView() }
+                }
+            }
+        }
 }
 
 @Composable
