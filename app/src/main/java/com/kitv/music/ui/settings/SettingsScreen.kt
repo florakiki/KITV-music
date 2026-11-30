@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -107,9 +108,14 @@ fun SettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // 1.0.15 第 4 件：顶行获焦后显式带进视野（左右两栏各一个）。
-    val topLeftBring = bringIntoViewOnFocusModifier()
-    val topRightBring = bringIntoViewOnFocusModifier()
+    // 1.0.16 第 2 件：顶行获焦后把页面滚到最顶（ScrollState 提到这里，顶行直接 scrollTo(0)）。
+    // 1.0.15 为什么没起作用：bringIntoViewOnFocusModifier 只把胶囊行本身带进视野——行
+    // 已经贴着上沿可见时它就是个空操作，永远滚不到卡片头（“播放 / 播放音质”标题）露出
+    // 来的位置；再加上 80ms 后 hasFocus 门，用户连按上跳顶栏那一下就把请求整个跳过了。
+    // 所以向下拉到底、再向上拉回顶部时，顶行一直贴在上沿被切掉、顶栏焦点也不显示。
+    val settingsScroll = rememberScrollState()
+    val topLeftBring = scrollToTopOnFocusModifier(settingsScroll)
+    val topRightBring = scrollToTopOnFocusModifier(settingsScroll)
     val settings by appContainer.settingsStore.settings.collectAsState()
     val scripts by appContainer.scriptStore.scripts.collectAsState()
     var url by remember { mutableStateOf("") }
@@ -225,7 +231,7 @@ fun SettingsScreen(
     // 高度预算：1080p 电视内容区约 650dp，两栏各约 640dp；超出的动态内容（多脚本、
     // 发现的同步设备）靠 verticalScroll 兜底。
     Column(
-        modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(settingsScroll),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -459,70 +465,17 @@ fun SettingsScreen(
 
                 }
             }
-            // 右栏：歌单 / 音源 / 关于
+            // 右栏：音源 / 歌单 / 关于（1.0.16：两张卡整个对调，Yang 2026-11-30 点选；音源卡在上、歌单卡在下，每张卡里的东西全跟着走）
             Column(
                 modifier = Modifier.weight(1f).focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                GroupCard("歌单") {
-        Section("歌单备份") {
-            Row(modifier = topRightBring, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvPill(
-                    onClick = {
-                        scope.launch {
-                            status = "正在导出…"
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val json = appContainer.libraryStore.exportBackupJson()
-                                    val stamp = java.text.SimpleDateFormat(
-                                        "yyyyMMdd-HHmmss", java.util.Locale.US,
-                                    ).format(java.util.Date())
-                                    val file = java.io.File(
-                                        appContainer.downloadStore.downloadRoot,
-                                        "kitv-music-backup-$stamp.json",
-                                    )
-                                    file.writeText(json)
-                                    file.absolutePath
-                                }
-                            }
-                            status = result.fold(
-                                { "备份已导出：$it" },
-                                { "导出失败：${it.message}" },
-                            )
-                        }
-                    },
-                    selected = true,
-                    // 1.0.13：歌单栏最上面一行。up → 顶栏设置 tab；modifierFor 记下
-                    // 这一项，顶栏按「下」送回同一项。
-                    modifier = focusRestore.modifierFor("playlist:backup")
-                        .focusProperties { topBarFocusRequester?.let { up = it } },
-                ) { Text("备份歌单", fontSize = 14.sp) }
-                TvPill(
-                    onClick = {
-                        runCatching {
-                            backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        }.onFailure { status = "未找到可用的文件选择器" }
-                    },
-                    selected = true,
-                    // 1.0.13：歌单栏最上面一行（同上）。
-                    modifier = focusRestore.modifierFor("playlist:restore")
-                        .focusProperties { topBarFocusRequester?.let { up = it } },
-                ) { Text("恢复歌单", fontSize = 14.sp) }
-                // 导入其他平台的歌单（1.0.12 新增入口）：点开就是现成的 SonglistImportDialog，
-                // 和“我的列表”页“+ 导入歌单”是同一个对话框，上面已经写着说明。
-                TvPill(
-                    onClick = { showSonglistImport = true },
-                    selected = true,
-                    // 1.0.13：歌单栏最上面一行（同上）。
-                    modifier = focusRestore.modifierFor("playlist:import")
-                        .focusProperties { topBarFocusRequester?.let { up = it } },
-                ) { Text("导入其他平台的歌单", fontSize = 14.sp) }
-            }
-            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
-        }
-
+                GroupCard("音源") {
         Section("自定义音源") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 1.0.16：这行是右栏顶行（音源卡搬到上面之后）。挂 topRightBring（获焦滚到最顶），
+            // 这一行的四个可获焦项都挂 up → 顶栏设置 tab（跟左栏音质胶囊同一套 1.0.13 规矩），
+            // 顶栏按「下」回来走 focusRestore（modifierFor 记下这三项）。
+            Row(modifier = topRightBring, verticalAlignment = Alignment.CenterVertically) {
                 TvTextFieldHost(modifier = Modifier.weight(1f), shape = RoundedCornerShape(4.dp)) { fieldModifier ->
                     OutlinedTextField(
                         value = url,
@@ -530,7 +483,8 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(fieldModifier),
+                            .then(fieldModifier)
+                            .focusProperties { topBarFocusRequester?.let { up = it } },
                         placeholder = { Text("URL（http://...）或直接粘贴 JS 代码", color = AppColors.TextMuted) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { importInput(scope, url) { status = it } }),
@@ -547,6 +501,9 @@ fun SettingsScreen(
                 TvPill(
                     onClick = { importInput(scope, url) { status = it } },
                     selected = true,
+                    // 1.0.16：右栏顶行，up → 顶栏设置 tab；modifierFor 记下，顶栏按「下」送回同一项。
+                    modifier = focusRestore.modifierFor("source:import")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Text("导入", fontSize = 14.sp)
                 }
@@ -558,6 +515,9 @@ fun SettingsScreen(
                         }.onFailure { status = "未找到可用的文件选择器" }
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    // 1.0.16：右栏顶行（同上）。
+                    modifier = focusRestore.modifierFor("source:upload")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -570,6 +530,9 @@ fun SettingsScreen(
                     onClick = { showQr = true },
                     shape = CircleShape,
                     contentPadding = PaddingValues(10.dp),
+                    // 1.0.16：右栏顶行（同上）。
+                    modifier = focusRestore.modifierFor("source:scan")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Icon(Icons.Filled.QrCode2, contentDescription = "扫码导入", modifier = Modifier.size(22.dp))
                 }
@@ -622,10 +585,61 @@ fun SettingsScreen(
         }
 
                 }
-                GroupCard("音源") {
+                GroupCard("歌单") {
+        Section("歌单备份") {
+            // 1.0.16：这排不再是右栏顶行（音源卡搬到上面了），按上走空间搜索回到上面
+            // 音源卡里，不再直跳顶栏；topRightBring 也挪到上面自定义音源那行去了。
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvPill(
+                    onClick = {
+                        scope.launch {
+                            status = "正在导出…"
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val json = appContainer.libraryStore.exportBackupJson()
+                                    val stamp = java.text.SimpleDateFormat(
+                                        "yyyyMMdd-HHmmss", java.util.Locale.US,
+                                    ).format(java.util.Date())
+                                    val file = java.io.File(
+                                        appContainer.downloadStore.downloadRoot,
+                                        "kitv-music-backup-$stamp.json",
+                                    )
+                                    file.writeText(json)
+                                    file.absolutePath
+                                }
+                            }
+                            status = result.fold(
+                                { "备份已导出：$it" },
+                                { "导出失败：${it.message}" },
+                            )
+                        }
+                    },
+                    selected = true,
+                    // modifierFor 留着：顶栏按「下」回来、浮层回来都可能落回这一项。
+                    modifier = focusRestore.modifierFor("playlist:backup"),
+                ) { Text("备份歌单", fontSize = 14.sp) }
+                TvPill(
+                    onClick = {
+                        runCatching {
+                            backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }.onFailure { status = "未找到可用的文件选择器" }
+                    },
+                    selected = true,
+                    modifier = focusRestore.modifierFor("playlist:restore"),
+                ) { Text("恢复歌单", fontSize = 14.sp) }
+                // 导入其他平台的歌单（1.0.12 新增入口）：点开就是现成的 SonglistImportDialog，
+                // 和“我的列表”页“+ 导入歌单”是同一个对话框，上面已经写着说明。
+                TvPill(
+                    onClick = { showSonglistImport = true },
+                    selected = true,
+                    modifier = focusRestore.modifierFor("playlist:import"),
+                ) { Text("导入其他平台的歌单", fontSize = 14.sp) }
+            }
+            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+        }
+
         SyncSection()
                 }
-
                 GroupCard("关于") {
         Section("调试") {
             Row(
@@ -1150,12 +1164,39 @@ private fun Section(title: String, modifier: Modifier = Modifier, content: @Comp
 }
 
 /**
- * 1.0.15（第 4、5 件）：显式把获焦的行带进视野。
+ * 1.0.16（第 2 件）：顶行获焦后把页面滚到最顶。
+ * 1.0.15 为什么没起作用：bringIntoViewOnFocusModifier 只把胶囊行本身带进视野——行
+ * 已经贴着上沿可见时它就是个空操作，永远滚不到卡片头（“播放 / 播放音质”标题）露出
+ * 来的位置；再加上 80ms 后 hasFocus 门，用户连按上跳顶栏那一下就把请求整个跳过了。
+ * 所以向下拉到底、再向上拉回顶部时，顶行一直贴在上沿被切掉、顶栏焦点也不显示。
+ * 这次改成：顶行一获焦就直接 scrollTo(0)，目标是页面最顶不是胶囊行；80ms 延时留
+ * 着（等 Surface 自身那一下先落定，别跟它抢），但不设 hasFocus 门——即使用户
+ * 80ms 内又按上跳到了顶栏，页面也要滚到顶，顶栏获焦时下面那排必须完整显示出来。
+ * scrollTo(0) 是幂等的，重复触发无害；顶行是页面最上面一行，从下面按上来或从顶
+ * 栏按下来都会经过它，滚到顶永远是对的。只用在左右两栏的顶行；底部更新行还用
+ * bringIntoViewOnFocusModifier（那行的目标就是它自己，带进视野就够了）。
+ */
+@Composable
+private fun scrollToTopOnFocusModifier(scrollState: ScrollState): Modifier {
+    val scope = rememberCoroutineScope()
+    return Modifier.onFocusChanged { state ->
+        if (state.hasFocus) {
+            scope.launch {
+                delay(80)
+                runCatching { scrollState.scrollTo(0) }
+            }
+        }
+    }
+}
+
+/**
+ * 1.0.15（第 5 件）：显式把获焦的行带进视野。
  * 根因：设置页只靠 tv-material Surface 自带的 bringIntoView，页面边缘靠不住——
  * 顶行从顶栏按「下」回来（程序化 requestFocus）和底部更新行按到时，经常不滚，
  * 顶行/更新行就留在视野外面。做法跟 1.0.8 首页最后一排一样：获焦后晚 80ms 再显
  * 式请求一次，等 Surface 自身那一下先落定；80ms 后还落着焦点才滚，免得用户已
  * 经移走了还把页面拽回来。只加滚动，不动 1.0.13 的焦点逻辑（up/down/focusRestore）。
+ * 1.0.16：顶行改用 scrollToTopOnFocusModifier（上面那个）；这个只留给底部更新行用。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

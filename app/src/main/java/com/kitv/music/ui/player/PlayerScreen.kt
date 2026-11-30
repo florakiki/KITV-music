@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -258,9 +259,9 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.width(36.dp))
 
-        // 右侧黑胶唱片机（1.0.15，Yang 2026-11-30 定稿：布局都不变，只变黑胶机）。
-        // 唱机底座 + 烟熏黑唱片 + 唱针；封面贴中间当标签、固定不动；只转纹路那圈，
-        // 转得慢而稳（一圈 45 秒），播时转、暂停停住。位置大小不变（coverSize）。
+        // 右侧黑胶唱片机（1.0.16 按烟熏黑设计图重做：底座带厚度 + 启停键/电源旋钮，唱针加粗加实）。
+        // 封面贴中间当标签、固定不动；只转纹路那圈，转得慢而稳（一圈 45 秒），播时转、暂停停住。
+        // 位置大小不变（coverSize）。
         Box(
           modifier = Modifier.size(coverSize),
           contentAlignment = Alignment.Center,
@@ -995,9 +996,11 @@ private fun CoverBackdrop(picURL: String?) {
   }
 }
 
-// ============== Turntable (1.0.15：黑胶唱片机，Yang 2026-11-30 定稿) ===========================================
-// 唱机底座 + 烟熏黑唱片 + 唱针。封面贴中间当唱片标签、固定不动（转起来看着晕）；
-// 只转纹路那圈，一圈 45 秒慢而稳，播时转、暂停停住；换歌封面跟着换。唱针静止搭在盘面上。
+// ============== Turntable (1.0.16：黑胶唱片机按烟熏黑设计图重做) ===========================================
+// 唱机底座（带厚度的矩形 slab）+ 烟熏黑唱片 + 唱针。封面贴中间当唱片标签、固定不动
+// （转起来看着晕）；只转纹路那圈，一圈 45 秒慢而稳，播时转、暂停停住；换歌封面跟着换。
+// 唱针静止搭在盘面上。1.0.15 的底座是一块扁平圆角方框，看着像方盘子不像唱机，
+// 这次底座带侧边厚度 + 顶面渐变 + 启停键/电源旋钮，唱针也加粗加实。
 // 盘色写死烟熏黑——SettingsStore 里的 VinylColor 现在没在任何 UI 里用，是死设置，
 // 接它反而会让已装用户沿用存着的 GREEN（默认），所以不接。
 
@@ -1041,18 +1044,34 @@ private fun Turntable(
   val circle = androidx.compose.foundation.shape.CircleShape
 
   Box(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
-    // 1) 唱机底座（整块，圆角深灰，细描边）
+    // 1) 唱机底座——带厚度的矩形 slab（1.0.16 按烟熏黑设计图重做）。
+    // 1.0.15 是一块扁平圆角方框（跟黑胶一样大、纯色），看着像方盘子不像唱机。
+    // 这次：侧边 slab（深色，比顶面低 10dp，只在底部露出来当厚度）+ 顶面
+    // （暖灰竖向渐变、上亮下暗，像顶光打下来）+ 细描边，一眼就是一台唱机。
+    // 侧边：比顶面低一截，底部露出来当 slab 厚度
     Box(
       modifier = Modifier
-        .fillMaxSize()
+        .fillMaxSize(0.94f)
+        .offset(y = 10.dp)
         .clip(RoundedCornerShape(18.dp))
-        .background(Color(0xFF1E1E1E))
-        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp)),
+        .background(Color(0xFF060505)),
+    )
+    // 顶面：暖灰渐变 + 细描边
+    Box(
+      modifier = Modifier
+        .fillMaxSize(0.94f)
+        .clip(RoundedCornerShape(18.dp))
+        .background(
+          Brush.verticalGradient(
+            colors = listOf(Color(0xFF2E2823), Color(0xFF1A1512), Color(0xFF12100E)),
+          ),
+        )
+        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)),
     )
     // 2) 外圈光晕（比唱片大一圈，压得很弱；放在唱片后面，盘面不透明所以只露一圈晕）
     Box(
       modifier = Modifier
-        .fillMaxSize(0.98f)
+        .fillMaxSize(0.90f)
         .aspectRatio(1f)
         .clip(circle)
         .background(
@@ -1079,7 +1098,23 @@ private fun Turntable(
       ) {
         VinylGrooves(palette, modifier = Modifier.fillMaxSize())
       }
-      // 3b) 封面（不动，贴中间当标签）：60% 盘面，直达圆心，没有中心小黑洞
+      // 3b) 盘面反光（不动）：一道斜着的淡光，纹路看着有光泽；封面在它上面，不受影响
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .clip(circle)
+          .background(
+            Brush.linearGradient(
+              colors = listOf(
+                Color.White.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.00f),
+                Color.White.copy(alpha = 0.00f),
+                Color.White.copy(alpha = 0.05f),
+              ),
+            ),
+          ),
+      )
+      // 3c) 封面（不动，贴中间当标签）：60% 盘面，直达圆心，没有中心小黑洞
       Box(
         modifier = Modifier
           .fillMaxSize(0.60f)
@@ -1090,45 +1125,125 @@ private fun Turntable(
         Artwork(picURL, modifier = Modifier.fillMaxSize(), shape = circle)
       }
     }
-    // 4) 唱针（静止，搭在盘面上）
+    // 4) 底座小件（静止）：启停键 + 指示灯 + 电源旋钮，像一台真唱机
+    PlinthDetails(modifier = Modifier.fillMaxSize())
+    // 5) 唱针（静止，搭在盘面上）
     Tonearm(modifier = Modifier.fillMaxSize())
   }
 }
 
-/** 唱针：转轴在底座右上，唱臂斜搭到唱片右缘，唱头落在纹路圈上。静止，不做动画。 */
+/** 底座小件（静止）：左下启停键 + 绿指示灯、右下电源旋钮。让底座像一台真唱机，不是一块空板。 */
+@Composable
+private fun PlinthDetails(modifier: Modifier = Modifier) {
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+    // 启停键：左下小圆角方块 + 细描边
+    val btnTopLeft = Offset(w * 0.075f, h * 0.905f)
+    val btnSize = Size((42.dp).toPx(), (16.dp).toPx())
+    drawRoundRect(
+      color = Color(0xFF2C2C2C),
+      topLeft = btnTopLeft,
+      size = btnSize,
+      cornerRadius = CornerRadius((4.dp).toPx()),
+    )
+    drawRoundRect(
+      color = Color(0xFF555555),
+      topLeft = btnTopLeft,
+      size = btnSize,
+      cornerRadius = CornerRadius((4.dp).toPx()),
+      style = Stroke(width = (1.dp).toPx()),
+    )
+    // 绿指示灯（启停键右边）
+    drawCircle(
+      color = Color(0xFF00C168),
+      radius = (3.dp).toPx(),
+      center = Offset(btnTopLeft.x + btnSize.width + (12.dp).toPx(), btnTopLeft.y + btnSize.height / 2f),
+    )
+    // 电源旋钮：右下圆钮 + 金属环 + 指示线
+    val knob = Offset(w * 0.885f, h * 0.915f)
+    val knobR = (13.dp).toPx()
+    drawCircle(color = Color(0xFF1E1E1E), radius = knobR, center = knob)
+    drawCircle(
+      color = Color(0xFF666666),
+      radius = knobR,
+      center = knob,
+      style = Stroke(width = (1.5.dp).toPx()),
+    )
+    drawLine(
+      color = Color(0xFFD8D8D8),
+      start = knob,
+      end = knob + Offset(knobR * 0.55f, -knobR * 0.55f),
+      strokeWidth = (2.dp).toPx(),
+      cap = StrokeCap.Round,
+    )
+  }
+}
+
+/** 唱针：转轴在底座右上，唱臂斜搭到唱片右缘，唱头落在纹路圈上。静止，不做动画。
+ *  1.0.16 按设计图加粗加实：转轴底座带金属环和立柱、唱臂是带高光的金属管、
+ *  后面带配重、唱头是正经的唱头壳，不再是一根细线。 */
 @Composable
 private fun Tonearm(modifier: Modifier = Modifier) {
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
-    val pivot = Offset(w * 0.90f, h * 0.08f)
-    val tip = Offset(w * 0.86f, h * 0.42f)
-    val pivotR = w * 0.05f
-    // 转轴底座
-    drawCircle(color = Color(0xFF262626), radius = pivotR, center = pivot)
+    val pivot = Offset(w * 0.88f, h * 0.10f)
+    val tip = Offset(w * 0.85f, h * 0.42f)
+    val pivotR = w * 0.052f
+    // 转轴底座：黑底座 + 金属环 + 立柱
+    drawCircle(color = Color(0xFF171717), radius = pivotR, center = pivot)
     drawCircle(
-      color = Color(0xFF5A5A5A),
-      radius = pivotR * 0.62f,
+      color = Color(0xFF6E6E6E),
+      radius = pivotR * 0.78f,
       center = pivot,
-      style = Stroke(width = (1.5.dp).toPx()),
+      style = Stroke(width = (2.dp).toPx()),
     )
-    // 唱臂
+    drawCircle(color = Color(0xFF3A3A3A), radius = pivotR * 0.45f, center = pivot)
+    drawCircle(color = Color(0xFFD8D8D8), radius = pivotR * 0.18f, center = pivot)
+    // 配重：转轴后面往右上一小截
+    val back = Offset(w * 0.935f, h * 0.045f)
     drawLine(
-      color = Color(0xFFBDBDBD),
+      color = Color(0xFF2A2A2A),
       start = pivot,
-      end = tip,
-      strokeWidth = (6.dp).toPx(),
+      end = back,
+      strokeWidth = (11.dp).toPx(),
       cap = StrokeCap.Round,
     )
-    // 唱头：顺着臂的方向一小块
+    drawCircle(color = Color(0xFF1C1C1C), radius = (9.dp).toPx(), center = back)
+    // 唱臂：金属管（深底 + 亮面，带一道高光）
+    val armDir = Offset(tip.x - pivot.x, tip.y - pivot.y)
+    val armLen = armDir.getDistance()
+    val perp = Offset(-armDir.y / armLen, armDir.x / armLen)
+    drawLine(
+      color = Color(0xFF8F8F8F),
+      start = pivot,
+      end = tip,
+      strokeWidth = (8.dp).toPx(),
+      cap = StrokeCap.Round,
+    )
+    drawLine(
+      color = Color(0xFFE8E8E8),
+      start = pivot + perp * (2.dp).toPx(),
+      end = tip + perp * (2.dp).toPx(),
+      strokeWidth = (3.dp).toPx(),
+      cap = StrokeCap.Round,
+    )
+    // 唱头壳：顺着臂的方向一小块黑壳 + 上面一道灰边
     val angle = Math.toDegrees(
-      atan2((tip.y - pivot.y).toDouble(), (tip.x - pivot.x).toDouble()),
+      atan2(armDir.y.toDouble(), armDir.x.toDouble()),
     ).toFloat()
     rotate(degrees = angle, pivot = tip) {
       drawRoundRect(
-        color = Color(0xFF1C1C1C),
-        topLeft = Offset(tip.x - (5.dp).toPx(), tip.y - (15.dp).toPx()),
-        size = Size((10.dp).toPx(), (30.dp).toPx()),
+        color = Color(0xFF141414),
+        topLeft = Offset(tip.x - (6.dp).toPx(), tip.y - (17.dp).toPx()),
+        size = Size((12.dp).toPx(), (34.dp).toPx()),
+        cornerRadius = CornerRadius((3.dp).toPx()),
+      )
+      drawRoundRect(
+        color = Color(0xFF3D3D3D),
+        topLeft = Offset(tip.x - (6.dp).toPx(), tip.y - (17.dp).toPx()),
+        size = Size((12.dp).toPx(), (10.dp).toPx()),
         cornerRadius = CornerRadius((3.dp).toPx()),
       )
     }
