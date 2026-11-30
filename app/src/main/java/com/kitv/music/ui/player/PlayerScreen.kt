@@ -273,11 +273,12 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   val isPoster = settings.playerStyle == PlayerStyle.POSTER
   val colors = if (isPoster) LightPlayerColors else DarkPlayerColors
 
-  // 整页透明 80%（1.0.19，Yang 2026-11-30 16:52/16:53）：播放页是盖在主界面上的浮层，
-  // 背景只留 20% 不透明，透过整页能看到底下的海报；内容（歌词、唱机、封面、底部栏）
-  // 全部实色不动。注意 RootScreen 传进来的 modifier 自带 BgDeep 实底，那层也改透明了，
-  // 否则这层 20% 下面还是实底，透不下去。
-  Box(modifier = modifier.fillMaxSize().background(colors.bg.copy(alpha = 0.20f))) {
+  // 1.0.20：播放页根背景恢复不透明（实底）。1.0.19 改成只留 20% 不透明后，底下的
+  // 排行榜页面透上来了，歌词和排行榜单子重叠、歌名和顶栏重叠，整页乱成一团
+  // （Yang 2026-11-30 17:08 发照片）。根背景实底把底下页面挡住；透明只做在
+  // CoverBackdrop 的遮罩上（50%，见下面），模糊海报透出来、海报底部能看到，
+  // 排行榜透不上来。海报实色、内容实色，全部清楚、不重叠。
+  Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
     CoverBackdrop(picURL = track?.picURL, light = isPoster)
 
     if (track == null) {
@@ -1060,10 +1061,10 @@ private fun QueueRow(
 
 @Composable
 private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
-  // 整页透明 80%（1.0.19，三个样式都一样）：背景层（模糊封面 + 遮罩 + 无封面渐变）
-  // 整个只留 20% 不透明，透过整页能看到底下的海报；内容（歌词、唱机、封面、底部栏）
-  // 全部实色，不在这里动。
-  Box(modifier = Modifier.fillMaxSize().alpha(0.20f)) {
+  // 1.0.20：背景层不包 alpha（1.0.19 包 alpha(0.20f) 是错的，底下页面会透上来）。
+  // 透明只做在遮罩上：遮罩 50%，模糊海报透出来 50%（海报底部能看到）；底下是
+  // PlayerScreen 根背景 + RootScreen BgDeep 实底，排行榜页面透不上来。三个样式都一样。
+  Box(modifier = Modifier.fillMaxSize()) {
     if (!picURL.isNullOrBlank()) {
       val context = androidx.compose.ui.platform.LocalContext.current
       coil.compose.AsyncImage(
@@ -1079,23 +1080,25 @@ private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
       )
       if (light) {
-        // 白底海报（1.0.14 之前原样）：白遮罩 0.72 + BgDeep 竖向渐变（顶部 0.55、
-        // 底部 0.72，中间透明），模糊封面只隐隐透出来，歌名歌词用深色字。
-        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.72f)))
+        // 白底海报：白遮罩 0.50 + BgDeep 竖向渐变（顶部 0.50、底部 0.50，中间透明），
+        // 页面背景透明 50%（Yang 2026-11-30 17:10）：模糊海报透出来 50%，海报底部
+        // 能看到；歌名歌词用深色字。1.0.14 原样是 0.72，太盖了，海报底部看不见。
+        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.50f)))
         Box(
           modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
-              0f to AppColors.BgDeep.copy(alpha = 0.55f),
+              0f to AppColors.BgDeep.copy(alpha = 0.50f),
               0.5f to Color.Transparent,
-              1f to AppColors.BgDeep.copy(alpha = 0.72f),
+              1f to AppColors.BgDeep.copy(alpha = 0.50f),
             ),
           ),
         )
       } else {
         // 1.0.15（Yang 2026-11-30）：背景改深色（按 player-live.jpg）。黑遮罩代替白遮罩；
-        // 底部跟着封面颜色“隐隐约约”保留：全屏黑遮罩 0.70 + 上下渐变（顶部 0.15、底部
-        // 0.30），底部封面颜色约透 21%、顶部约透 25%，歌名歌词在深底上用浅色字。
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.70f)))
+        // 1.0.20：黑遮罩 0.70 → 0.50，页面背景透明 50%（Yang 2026-11-30 17:10），
+        // 模糊海报透出来 50%，海报底部能看到；上下渐变（顶部 0.15、底部 0.30）不动，
+        // 歌名歌词在深底上用浅色字。
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.50f)))
         Box(
           modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
@@ -1124,9 +1127,9 @@ private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
 
 /** 白底海报（默认，1.0.14 之前那个播放页）：右边一张大方封面海报。
  *  1.0.19 纠正：海报本身不透明。1.0.18 在这里加了 alpha(0.20f)，把海报改成 80%
- *  透明是错的，电视上右边海报淡得快看不见了。海报要实、要清楚；要透明的是页面背景
- *  （根背景 + CoverBackdrop 都只留 20% 不透明，见 PlayerScreen 和 CoverBackdrop），
- *  透过整页看到底下的海报。 */
+ *  透明是错的，电视上右边海报淡得快看不见了。海报要实、要清楚；透明只做在页面背景
+ *  的遮罩上（CoverBackdrop 遮罩 0.50，模糊海报透出来 50%），底下有实底挡住，
+ *  排行榜页面透不上来。 */
 @Composable
 private fun PosterCover(picURL: String?, modifier: Modifier = Modifier) {
   Box(modifier = modifier, contentAlignment = Alignment.Center) {

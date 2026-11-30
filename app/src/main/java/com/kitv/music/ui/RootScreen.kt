@@ -254,9 +254,10 @@ fun RootScreen(modifier: Modifier = Modifier) {
         if (showPlayer) {
             PlayerScreen(
                 onClose = { showPlayer = false },
-                // 1.0.19：外层别再套 BgDeep 实底——PlayerScreen 根背景只留 20% 不透明，
-                // 整页要透下去看到底下的海报；外层再套一层实底就全挡住了。
-                modifier = Modifier.fillMaxSize(),
+                // 1.0.20：外层恢复 BgDeep 实底。1.0.19 去掉实底后，底下的排行榜页面
+                // 透上来了（Yang 2026-11-30 17:08 发照片）。播放页是浮层，底下必须
+                // 有实底挡住；透明只做在 CoverBackdrop 的遮罩上（50%），不在这层。
+                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
             )
         }
         // Broadcast 'player overlay closed' so the underlying TrackList can restore focus
