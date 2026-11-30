@@ -366,6 +366,20 @@ fun SettingsScreen(
             }
         }
 
+        Section("播放页样式") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.kitv.music.data.store.PlayerStyle.entries.forEach { style ->
+                    TvPill(
+                        onClick = { scope.launch { appContainer.settingsStore.update { it.copy(playerStyle = style) } } },
+                        selected = settings.playerStyle == style,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(style.label, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
                 }
                 GroupCard("下载") {
         Section("下载目录") {

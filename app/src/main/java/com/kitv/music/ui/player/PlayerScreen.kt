@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +94,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.kitv.music.R
+import com.kitv.music.data.store.PlayerStyle
 
 // 1.0.15：播放页改深色（按 player-live.jpg）。AppColors 是浅色主题，只给播放页另设
 // 一套深色字色，别的界面不动。歌词当前行用亮绿（BrandPrimary），深底上才看得清。
@@ -259,18 +268,26 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.width(36.dp))
 
-        // 右侧黑胶唱片机（1.0.16 按烟熏黑设计图重做：底座带厚度 + 启停键/电源旋钮，唱针加粗加实）。
-        // 封面贴中间当标签、固定不动；只转纹路那圈，转得慢而稳（一圈 45 秒），播时转、暂停停住。
-        // 位置大小不变（coverSize）。
+        // 右侧播放样式（1.0.17，设置 → 显示 → 播放页样式）：写实黑胶机（默认，渲染图底座 +
+        // 转动黑胶 + 固定封面）/ 方封面（1.0.14 之前的大方封面）。位置大小不变（coverSize）。
         Box(
           modifier = Modifier.size(coverSize),
           contentAlignment = Alignment.Center,
         ) {
-          Turntable(
-            picURL = track.picURL,
-            isPlaying = state.isPlaying,
-            modifier = Modifier.fillMaxSize(),
-          )
+          if (settings.playerStyle == PlayerStyle.SQUARE_COVER) {
+            // 方封面：1.0.14 之前那个样子，一张大方封面，不转、不带黑胶不带唱机。
+            com.kitv.music.ui.components.Artwork(
+              track.picURL,
+              modifier = Modifier.fillMaxSize(),
+              shape = RoundedCornerShape(20.dp),
+            )
+          } else {
+            Turntable(
+              picURL = track.picURL,
+              isPlaying = state.isPlaying,
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
         }
       }
 
@@ -996,13 +1013,18 @@ private fun CoverBackdrop(picURL: String?) {
   }
 }
 
-// ============== Turntable (1.0.16：黑胶唱片机按烟熏黑设计图重做) ===========================================
-// 唱机底座（带厚度的矩形 slab）+ 烟熏黑唱片 + 唱针。封面贴中间当唱片标签、固定不动
-// （转起来看着晕）；只转纹路那圈，一圈 45 秒慢而稳，播时转、暂停停住；换歌封面跟着换。
-// 唱针静止搭在盘面上。1.0.15 的底座是一块扁平圆角方框，看着像方盘子不像唱机，
-// 这次底座带侧边厚度 + 顶面渐变 + 启停键/电源旋钮，唱针也加粗加实。
-// 盘色写死烟熏黑——SettingsStore 里的 VinylColor 现在没在任何 UI 里用，是死设置，
-// 接它反而会让已装用户沿用存着的 GREEN（默认），所以不接。
+// ============== Turntable (1.0.17：写实黑胶机，渲染图底座 + Canvas 黑胶) ============================
+// 底座是渲染图（res/drawable/turntable_plinth.png，1024px，边缘已羽化）：黑色底座 + 唱针，
+// 角度/光线/材质按 Yang 发的“晚潮”图生成，图里没有黑胶没有封面，只有底座和唱针。
+// 上面叠两层：①黑胶纹路圈（Canvas 画，45 秒一圈慢转、暂停停住），②封面贴中间固定不动。
+// 三层透视对齐（实测转盘几何，单位是底座图边长的分数）：转盘中心 (0.470, 0.468)，
+// 横半轴 0.291、竖半轴 0.201（竖/横 0.691），长轴倾斜 1.9°；封面直径是黑胶的 0.44。
+// 唱针在底座图里（转轴和配重在黑胶外面，图里自带）；图里唱针伸进黑胶的那一段会被
+// 转动的黑胶盖住，所以上面再画一根同样走线的唱针（按图里实测的五个点），盖住图里
+// 那一段，唱头落在黑胶上；两根线走同一条线，电视上看不出是两根。
+// 播放页样式（设置 → 显示 → 播放页样式）切到“方封面”时不用这套，右边直接放一张大方封面
+// （1.0.14 之前那个样子，见 PlayerScreen 右侧的分支）。
+// 1.0.16 那套代码画的唱机（底座 slab + PlinthDetails + Tonearm）这次整个撤掉，不留。
 
 /** 黑胶配色：盘面底色 / 径向渐变 / 内外描边 / 外圈光晕。 */
 private class VinylPalette(
@@ -1013,13 +1035,13 @@ private class VinylPalette(
   val glowStrength: Float = 1f,
 )
 
-// 烟熏黑（Yang 2026-11-30 定）：低调烟熏灰黑、带一点暖调，不扎眼不鲜艳。
-private val SmokeVinylPalette = VinylPalette(
-  base = Color(0xFF161211),
-  body = listOf(Color(0xFF100E0C), Color(0xFF1F1A16), Color(0xFF322A22)),
-  rim = Color(0xFFA89A8A),
-  glow = Color(0xFFFFF3E0),
-  glowStrength = 0.25f,
+// 写实黑胶（1.0.17）：暖调深棕黑，跟渲染图底座的暖光对上；外圈带暖金描边，像真唱片的金属边。
+private val PhotoVinylPalette = VinylPalette(
+  base = Color(0xFF181210),
+  body = listOf(Color(0xFF0F0D0B), Color(0xFF251A12), Color(0xFF4A3520)),
+  rim = Color(0xFFC9A26B),
+  glow = Color(0xFFFFE0B0),
+  glowStrength = 0.35f,
 )
 
 @Composable
@@ -1028,7 +1050,7 @@ private fun Turntable(
   isPlaying: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  val palette = SmokeVinylPalette
+  val palette = PhotoVinylPalette
   // 只转纹路那圈：一圈 45 秒，慢而稳；封面是眼睛的锚点，固定不动就不晕。
   val rotation = remember { Animatable(0f) }
   LaunchedEffect(isPlaying) {
@@ -1043,53 +1065,26 @@ private fun Turntable(
   }
   val circle = androidx.compose.foundation.shape.CircleShape
 
-  Box(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
-    // 1) 唱机底座——带厚度的矩形 slab（1.0.16 按烟熏黑设计图重做）。
-    // 1.0.15 是一块扁平圆角方框（跟黑胶一样大、纯色），看着像方盘子不像唱机。
-    // 这次：侧边 slab（深色，比顶面低 10dp，只在底部露出来当厚度）+ 顶面
-    // （暖灰竖向渐变、上亮下暗，像顶光打下来）+ 细描边，一眼就是一台唱机。
-    // 侧边：比顶面低一截，底部露出来当 slab 厚度
+  BoxWithConstraints(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
+    val w = maxWidth
+    // 0) 底座渲染图（静态）：黑色底座 + 唱针，边缘已羽化，跟深色背景融在一起。
+    androidx.compose.foundation.Image(
+      painter = painterResource(R.drawable.turntable_plinth),
+      contentDescription = null,
+      modifier = Modifier.fillMaxSize(),
+      contentScale = ContentScale.FillBounds,
+    )
+    // 1) 黑胶 + 封面：定位到转盘中心（底座图里的转盘中心在 (0.470, 0.468)，相对
+    // 正中心偏左上一点），透视变换跟底座图对上：竖压 0.691（竖/横）+ 长轴倾斜 1.9°。
+    // 黑胶直径是底座图边长的 0.582（横半轴 0.291 × 2）。
     Box(
       modifier = Modifier
-        .fillMaxSize(0.94f)
-        .offset(y = 10.dp)
-        .clip(RoundedCornerShape(18.dp))
-        .background(Color(0xFF060505)),
-    )
-    // 顶面：暖灰渐变 + 细描边
-    Box(
-      modifier = Modifier
-        .fillMaxSize(0.94f)
-        .clip(RoundedCornerShape(18.dp))
-        .background(
-          Brush.verticalGradient(
-            colors = listOf(Color(0xFF2E2823), Color(0xFF1A1512), Color(0xFF12100E)),
-          ),
-        )
-        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)),
-    )
-    // 2) 外圈光晕（比唱片大一圈，压得很弱；放在唱片后面，盘面不透明所以只露一圈晕）
-    Box(
-      modifier = Modifier
-        .fillMaxSize(0.90f)
-        .aspectRatio(1f)
-        .clip(circle)
-        .background(
-          Brush.radialGradient(
-            colors = listOf(
-              palette.glow.copy(alpha = 0.55f * palette.glowStrength),
-              palette.glow.copy(alpha = 0.20f * palette.glowStrength),
-              palette.glow.copy(alpha = 0.00f),
-            ),
-          ),
-        ),
-    )
-    // 3) 唱片（88%）：纹路圈转、封面不动
-    Box(
-      modifier = Modifier.fillMaxSize(0.88f).aspectRatio(1f),
+        .size(w * 0.582f)
+        .offset(x = w * -0.030f, y = w * -0.032f)
+        .graphicsLayer { scaleY = 0.691f; rotationZ = 1.9f },
       contentAlignment = Alignment.Center,
     ) {
-      // 3a) 纹路圈（转）：盘面 + 纹路都在这层，封面不在这层，所以封面不跟着转
+      // 1a) 纹路圈（转）：盘面 + 纹路都在这层，封面不在这层，所以封面不跟着转
       Box(
         modifier = Modifier
           .fillMaxSize()
@@ -1098,26 +1093,26 @@ private fun Turntable(
       ) {
         VinylGrooves(palette, modifier = Modifier.fillMaxSize())
       }
-      // 3b) 盘面反光（不动）：一道斜着的淡光，纹路看着有光泽；封面在它上面，不受影响
+      // 1b) 暖色反光（不动）：斜着的一道暖光，纹路看着有金属光泽；光跟着灯走，不跟着纹路转
       Box(
         modifier = Modifier
           .fillMaxSize()
           .clip(circle)
           .background(
             Brush.linearGradient(
-              colors = listOf(
-                Color.White.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.00f),
-                Color.White.copy(alpha = 0.00f),
-                Color.White.copy(alpha = 0.05f),
-              ),
+              0.00f to Color.Transparent,
+              0.28f to Color(0xFFFFD9A8).copy(alpha = 0.30f),
+              0.42f to Color(0xFFFFD9A8).copy(alpha = 0.10f),
+              0.58f to Color.Transparent,
+              0.80f to Color(0xFFFFD9A8).copy(alpha = 0.06f),
+              1.00f to Color.Transparent,
             ),
           ),
       )
-      // 3c) 封面（不动，贴中间当标签）：60% 盘面，直达圆心，没有中心小黑洞
+      // 1c) 封面（不动，贴中间当标签）：直径是黑胶的 0.44，跟“晚潮”图里的比例一样
       Box(
         modifier = Modifier
-          .fillMaxSize(0.60f)
+          .fillMaxSize(0.44f)
           .aspectRatio(1f)
           .clip(circle)
           .background(PlayerBg),
@@ -1125,113 +1120,60 @@ private fun Turntable(
         Artwork(picURL, modifier = Modifier.fillMaxSize(), shape = circle)
       }
     }
-    // 4) 底座小件（静止）：启停键 + 指示灯 + 电源旋钮，像一台真唱机
-    PlinthDetails(modifier = Modifier.fillMaxSize())
-    // 5) 唱针（静止，搭在盘面上）
-    Tonearm(modifier = Modifier.fillMaxSize())
+    // 2) 唱针（盖在图里那根上面，走同一条线；转轴和配重在黑胶外面，图里自带，不用再画）
+    TonearmOverlay(modifier = Modifier.fillMaxSize())
   }
 }
 
-/** 底座小件（静止）：左下启停键 + 绿指示灯、右下电源旋钮。让底座像一台真唱机，不是一块空板。 */
+/** 唱针（盖在底座图里那根上面）：图里唱针伸进黑胶的那一段会被转动的黑胶盖住，
+ *  所以上面再画一根同样走线的唱针，唱头落在黑胶上。走线按图里实测的五个点
+ *  （转轴 → 唱头），两根线走同一条线，电视上看不出是两根。静止，不做动画。 */
 @Composable
-private fun PlinthDetails(modifier: Modifier = Modifier) {
+private fun TonearmOverlay(modifier: Modifier = Modifier) {
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
-    // 启停键：左下小圆角方块 + 细描边
-    val btnTopLeft = Offset(w * 0.075f, h * 0.905f)
-    val btnSize = Size((42.dp).toPx(), (16.dp).toPx())
-    drawRoundRect(
-      color = Color(0xFF2C2C2C),
-      topLeft = btnTopLeft,
-      size = btnSize,
-      cornerRadius = CornerRadius((4.dp).toPx()),
+    // 图里实测的五个点（分数）：转轴 (0.832, 0.356) → (0.811, 0.361) → (0.785, 0.411)
+    // → (0.747, 0.452) → 唱头 (0.606, 0.556)
+    val pts = listOf(
+      Offset(0.832f, 0.356f),
+      Offset(0.811f, 0.361f),
+      Offset(0.785f, 0.411f),
+      Offset(0.747f, 0.452f),
+      Offset(0.606f, 0.556f),
+    ).map { Offset(it.x * w, it.y * h) }
+    val path = Path().apply {
+      moveTo(pts[0].x, pts[0].y)
+      for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+    }
+    // 影子：光从左上打过来，影子往右下偏一点，落在黑胶上
+    val shadow = Path().apply {
+      moveTo(pts[0].x + 5.dp.toPx(), pts[0].y + 7.dp.toPx())
+      for (i in 1 until pts.size) lineTo(pts[i].x + 5.dp.toPx(), pts[i].y + 7.dp.toPx())
+    }
+    drawPath(
+      shadow,
+      color = Color.Black.copy(alpha = 0.30f),
+      style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
-    drawRoundRect(
-      color = Color(0xFF555555),
-      topLeft = btnTopLeft,
-      size = btnSize,
-      cornerRadius = CornerRadius((4.dp).toPx()),
-      style = Stroke(width = (1.dp).toPx()),
-    )
-    // 绿指示灯（启停键右边）
-    drawCircle(
-      color = Color(0xFF00C168),
-      radius = (3.dp).toPx(),
-      center = Offset(btnTopLeft.x + btnSize.width + (12.dp).toPx(), btnTopLeft.y + btnSize.height / 2f),
-    )
-    // 电源旋钮：右下圆钮 + 金属环 + 指示线
-    val knob = Offset(w * 0.885f, h * 0.915f)
-    val knobR = (13.dp).toPx()
-    drawCircle(color = Color(0xFF1E1E1E), radius = knobR, center = knob)
-    drawCircle(
-      color = Color(0xFF666666),
-      radius = knobR,
-      center = knob,
-      style = Stroke(width = (1.5.dp).toPx()),
-    )
-    drawLine(
-      color = Color(0xFFD8D8D8),
-      start = knob,
-      end = knob + Offset(knobR * 0.55f, -knobR * 0.55f),
-      strokeWidth = (2.dp).toPx(),
-      cap = StrokeCap.Round,
-    )
-  }
-}
-
-/** 唱针：转轴在底座右上，唱臂斜搭到唱片右缘，唱头落在纹路圈上。静止，不做动画。
- *  1.0.16 按设计图加粗加实：转轴底座带金属环和立柱、唱臂是带高光的金属管、
- *  后面带配重、唱头是正经的唱头壳，不再是一根细线。 */
-@Composable
-private fun Tonearm(modifier: Modifier = Modifier) {
-  Canvas(modifier = modifier) {
-    val w = size.width
-    val h = size.height
-    val pivot = Offset(w * 0.88f, h * 0.10f)
-    val tip = Offset(w * 0.85f, h * 0.42f)
-    val pivotR = w * 0.052f
-    // 转轴底座：黑底座 + 金属环 + 立柱
-    drawCircle(color = Color(0xFF171717), radius = pivotR, center = pivot)
-    drawCircle(
+    // 臂管：深底 + 亮面高光（高光往左上偏一点）
+    drawPath(
+      path,
       color = Color(0xFF6E6E6E),
-      radius = pivotR * 0.78f,
-      center = pivot,
-      style = Stroke(width = (2.dp).toPx()),
+      style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
-    drawCircle(color = Color(0xFF3A3A3A), radius = pivotR * 0.45f, center = pivot)
-    drawCircle(color = Color(0xFFD8D8D8), radius = pivotR * 0.18f, center = pivot)
-    // 配重：转轴后面往右上一小截
-    val back = Offset(w * 0.935f, h * 0.045f)
-    drawLine(
-      color = Color(0xFF2A2A2A),
-      start = pivot,
-      end = back,
-      strokeWidth = (11.dp).toPx(),
-      cap = StrokeCap.Round,
-    )
-    drawCircle(color = Color(0xFF1C1C1C), radius = (9.dp).toPx(), center = back)
-    // 唱臂：金属管（深底 + 亮面，带一道高光）
-    val armDir = Offset(tip.x - pivot.x, tip.y - pivot.y)
-    val armLen = armDir.getDistance()
-    val perp = Offset(-armDir.y / armLen, armDir.x / armLen)
-    drawLine(
-      color = Color(0xFF8F8F8F),
-      start = pivot,
-      end = tip,
-      strokeWidth = (8.dp).toPx(),
-      cap = StrokeCap.Round,
-    )
-    drawLine(
-      color = Color(0xFFE8E8E8),
-      start = pivot + perp * (2.dp).toPx(),
-      end = tip + perp * (2.dp).toPx(),
-      strokeWidth = (3.dp).toPx(),
-      cap = StrokeCap.Round,
-    )
-    // 唱头壳：顺着臂的方向一小块黑壳 + 上面一道灰边
+    translate(left = (-1.5).dp.toPx(), top = (-1.5).dp.toPx()) {
+      drawPath(
+        path,
+        color = Color(0xFFE8E8E8),
+        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+      )
+    }
+    // 唱头壳：顺着臂的末端方向一小块黑壳 + 上面一道灰边
+    val tip = pts.last()
+    val prev = pts[pts.size - 2]
     val angle = Math.toDegrees(
-      atan2(armDir.y.toDouble(), armDir.x.toDouble()),
+      atan2((tip.y - prev.y).toDouble(), (tip.x - prev.x).toDouble()),
     ).toFloat()
     rotate(degrees = angle, pivot = tip) {
       drawRoundRect(
@@ -1257,7 +1199,8 @@ private fun VinylGrooves(palette: VinylPalette, modifier: Modifier) {
   androidx.compose.foundation.Canvas(modifier = modifier.aspectRatio(1f)) {
     val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
     val outerRadius = size.minDimension / 2f
-    val innerRadius = outerRadius * 0.7333f
+    // 纹路从 0.47 起：封面直径是黑胶的 0.44，封面边到纹路起圈留一点死蜡区
+    val innerRadius = outerRadius * 0.47f
 
     val baseScale = outerRadius / 150.dp.toPx()
 
@@ -1273,17 +1216,28 @@ private fun VinylGrooves(palette: VinylPalette, modifier: Modifier) {
       center = center,
     )
 
-    val grooveCount = 32
+    val grooveCount = 36
     for (i in 0 until grooveCount) {
       val frac = i / (grooveCount - 1).toFloat()
       val r = innerRadius + (outerRadius - innerRadius) * frac
       val alpha = 0.20f + 0.10f * ((i % 5) / 5f)
-      val w = (if (i % 7 == 0) 1.2.dp.toPx() else 0.6.dp.toPx()) * baseScale
+      val w = (if (i % 9 == 0) 1.2.dp.toPx() else 0.6.dp.toPx()) * baseScale
       drawCircle(
         color = Color.Black.copy(alpha = alpha),
         radius = r,
         center = center,
         style = androidx.compose.ui.graphics.drawscope.Stroke(width = w),
+      )
+    }
+
+    // 曲目分隔带：几道宽一点的暗纹，像真唱片上的曲目分界
+    for (frac in listOf(0.60f, 0.75f, 0.88f)) {
+      val r = innerRadius + (outerRadius - innerRadius) * frac
+      drawCircle(
+        color = Color.Black.copy(alpha = 0.28f),
+        radius = r,
+        center = center,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx() * baseScale),
       )
     }
 

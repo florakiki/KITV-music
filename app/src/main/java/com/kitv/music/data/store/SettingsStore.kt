@@ -31,6 +31,14 @@ enum class VinylColor(val label: String) {
     GOLD("琥珀金"),
 }
 
+/** 播放页右侧样式（1.0.17，Yang 2026-11-30）：写实黑胶机是默认（渲染图底座 + 转动黑胶
+ *  + 固定封面）；方封面是 1.0.14 之前的大方封面。设置 → 显示 → 播放页样式切换。 */
+@Serializable
+enum class PlayerStyle(val label: String) {
+    TURNTABLE("写实黑胶机"),
+    SQUARE_COVER("方封面"),
+}
+
 @Serializable
 data class Settings(
     val preferredQuality: Quality = Quality.FLAC24,
@@ -54,6 +62,8 @@ data class Settings(
     /** Player screen: hide progress bar + transport after a few idle seconds; any D-pad / OK key
      *  brings them back. On by default (1.0.15, Yang 2026-11-30). */
     val autoHidePlayerControls: Boolean = true,
+    /** 播放页右侧样式：写实黑胶机（默认）/ 方封面。 */
+    val playerStyle: PlayerStyle = PlayerStyle.TURNTABLE,
     /** 1.0.16 迁移标记：1.0.15 把 autoHidePlayerControls / lyricSize 的默认值改了
      *  （关→开、标准→大），但已装用户 settings.json 里还存着旧默认值，升上来还是
      *  旧值、看着像没改。loadAll() 里第一次加载时把这两项从旧默认值迁到新默认值，
