@@ -246,12 +246,18 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.width(36.dp))
 
-        // 右侧大方封面（QQ音乐电视版播放页布局）：正方形大图，圆角，不再转黑胶盘。
-        com.kitv.music.ui.components.Artwork(
-          track.picURL,
+        // 右侧黑胶唱片（1.0.14，Yang 2026-11-30“直接换”）：黑色唱片盘，封面贴
+        // 中间当唱片标签，播时慢转（30 秒一圈）、暂停停住；位置大小不变（coverSize）。
+        Box(
           modifier = Modifier.size(coverSize),
-          shape = RoundedCornerShape(20.dp),
-        )
+          contentAlignment = Alignment.Center,
+        ) {
+          VinylDisc(
+            picURL = track.picURL,
+            isPlaying = state.isPlaying,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
       }
 
       Spacer(Modifier.height(10.dp))
@@ -945,14 +951,17 @@ private fun CoverBackdrop(picURL: String?) {
         modifier = Modifier.fillMaxSize(),
         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
       )
-      Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.72f)))
+      // 1.0.14（Yang 2026-11-30）：底部跟着封面颜色变，但要“隐隐约约、不要太透”。
+      // 白遮罩 0.72 → 0.60、底部 BgDeep 渐变 0.72 → 0.40：底部封面颜色约从 8% 透到
+      // 24%，看得出跟着封面走、但还是浅底；顶部渐变 0.55 不动，歌名歌词保持浅色可读。
+      Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.60f)))
       Box(
         modifier = Modifier.fillMaxSize().background(
           Brush.verticalGradient(
             0f to AppColors.BgDeep.copy(alpha = 0.55f),
             0.28f to Color.Transparent,
             0.72f to Color.Transparent,
-            1f to AppColors.BgDeep.copy(alpha = 0.72f),
+            1f to AppColors.BgDeep.copy(alpha = 0.40f),
           ),
         ),
       )
@@ -963,5 +972,139 @@ private fun CoverBackdrop(picURL: String?) {
         ),
       )
     }
+  }
+}
+
+// ============== Vinyl disc (1.0.14：方封面换回黑胶唱片) =====================================================
+// 黑色唱片盘：近黑盘面 + 淡灰描边，光晕压得很弱，避免发灰。封面贴中间当唱片标签，
+// 直达圆心（没有中心小黑洞）。播时 30 秒一圈慢转、暂停停住；换歌时封面跟着换。
+// 配色写死经典黑——SettingsStore 里的 VinylColor 现在没在任何 UI 里用，是死设置，
+// 接它反而会让已装用户沿用存着的 GREEN（默认），不是 Yang 要的黑，所以不接。
+
+/** 黑胶配色：盘面底色 / 径向渐变 / 内外描边 / 外圈光晕。 */
+private class VinylPalette(
+  val base: Color,
+  val body: List<Color>,
+  val rim: Color,
+  val glow: Color,
+  val glowStrength: Float = 1f,
+)
+
+private val BlackVinylPalette = VinylPalette(
+  base = Color(0xFF0B0B0B),
+  body = listOf(Color(0xFF080808), Color(0xFF141414), Color(0xFF242424)),
+  rim = Color(0xFF9A9A9A),
+  glow = Color(0xFFFFFFFF),
+  glowStrength = 0.25f,
+)
+
+@Composable
+private fun VinylDisc(
+  picURL: String?,
+  isPlaying: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val palette = BlackVinylPalette
+  val rotation = remember { Animatable(0f) }
+  LaunchedEffect(isPlaying) {
+    if (isPlaying) {
+      while (true) {
+        rotation.animateTo(
+          rotation.value + 360f,
+          animationSpec = tween(durationMillis = 30_000, easing = LinearEasing),
+        )
+      }
+    }
+  }
+  val circle = androidx.compose.foundation.shape.CircleShape
+
+  Box(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
+    // 1) 外圈光晕（填满全尺寸）
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .clip(circle)
+        .background(
+          Brush.radialGradient(
+            colors = listOf(
+              palette.glow.copy(alpha = 0.55f * palette.glowStrength),
+              palette.glow.copy(alpha = 0.20f * palette.glowStrength),
+              palette.glow.copy(alpha = 0.00f),
+            ),
+          ),
+        ),
+    )
+    // 2) 黑胶主体盘面 (比例：300 / 360 ≈ 83.33%)
+    Box(
+      modifier = Modifier
+        .fillMaxSize(0.8333f)
+        .aspectRatio(1f)
+        .graphicsLayer { rotationZ = rotation.value },
+      contentAlignment = Alignment.Center,
+    ) {
+      VinylGrooves(palette, modifier = Modifier.fillMaxSize())
+
+      // 3) 内圈专辑封面 (比例：220 / 300 ≈ 73.33%)，直达圆心，没有中心小黑洞
+      Box(
+        modifier = Modifier
+          .fillMaxSize(0.7333f)
+          .aspectRatio(1f)
+          .clip(circle)
+          .background(AppColors.BgDeep),
+      ) {
+        Artwork(picURL, modifier = Modifier.fillMaxSize(), shape = circle)
+      }
+    }
+  }
+}
+
+@Composable
+private fun VinylGrooves(palette: VinylPalette, modifier: Modifier) {
+  androidx.compose.foundation.Canvas(modifier = modifier.aspectRatio(1f)) {
+    val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+    val outerRadius = size.minDimension / 2f
+    val innerRadius = outerRadius * 0.7333f
+
+    val baseScale = outerRadius / 150.dp.toPx()
+
+    drawCircle(color = palette.base, radius = outerRadius, center = center)
+
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = palette.body,
+        center = center,
+        radius = outerRadius,
+      ),
+      radius = outerRadius,
+      center = center,
+    )
+
+    val grooveCount = 32
+    for (i in 0 until grooveCount) {
+      val frac = i / (grooveCount - 1).toFloat()
+      val r = innerRadius + (outerRadius - innerRadius) * frac
+      val alpha = 0.20f + 0.10f * ((i % 5) / 5f)
+      val w = (if (i % 7 == 0) 1.2.dp.toPx() else 0.6.dp.toPx()) * baseScale
+      drawCircle(
+        color = Color.Black.copy(alpha = alpha),
+        radius = r,
+        center = center,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = w),
+      )
+    }
+
+    drawCircle(
+      color = palette.rim.copy(alpha = 0.45f),
+      radius = innerRadius + 2.dp.toPx() * baseScale,
+      center = center,
+      style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx() * baseScale),
+    )
+
+    drawCircle(
+      color = palette.rim.copy(alpha = 0.55f),
+      radius = outerRadius - 1.dp.toPx() * baseScale,
+      center = center,
+      style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx() * baseScale),
+    )
   }
 }
