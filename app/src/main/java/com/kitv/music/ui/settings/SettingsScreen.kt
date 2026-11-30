@@ -202,6 +202,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // 设置页简化（1.0.11）：16 个小节按同类合并成 6 大栏，只合并不删功能；
+        // 每栏一个大标题，下面是原来的小节（小标题），开关/胶囊/按钮都不动。
+        GroupTitle("播放")
         Section("播放音质") {
             // 8 tiers including extended (hires/atmos/master) — wrap so they fit on any TV width.
             // Each pill carries a small icon to make the tier intent scannable in one glance.
@@ -275,7 +278,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 scope.launch { appContainer.settingsStore.update { it.copy(gainEnabled = !it.gainEnabled) } }
             }
             Text(
-                "内置增益 +3dB（带防破音软限幅），不改电视系统音量；与均衡器互不冲突。硬件直通开启时不生效。",
+                "内置增益 +3dB，不改电视系统音量；硬件直通开启时不生效。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
@@ -289,6 +292,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        GroupTitle("显示")
         Section("歌词翻译") {
             ToggleRow("显示歌词翻译（外语歌有翻译时在每句下方显示）", settings.showLyricTranslation) {
                 scope.launch { appContainer.settingsStore.update { it.copy(showLyricTranslation = !it.showLyricTranslation) } }
@@ -320,6 +324,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             )
         }
 
+        GroupTitle("下载")
         Section("下载目录") {
             val roots = remember { appContainer.downloadStore.availableRoots() }
             val treeUriStr = settings.customDownloadTreeUri
@@ -387,9 +392,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             )
             Text(
                 if (usingTree || usingCustomFolder) {
-                    "下载会保存到你选的文件夹（可被文件管理器/其它应用浏览）。切换目录只影响之后的下载。"
+                    "下载会保存到你选的文件夹，切换只影响之后的下载。"
                 } else {
-                    "存储卷目录在应用专属空间（卸载会清除、不易在文件管理器看到）；想存到可见位置请点「选择其他文件夹」。切换只影响之后的下载，已下载的仍可正常播放。"
+                    "应用专属空间（卸载会清除）；想存到可见位置请点「选择其他文件夹」。"
                 },
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
@@ -421,12 +426,13 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "开启后，对歌单「下载全部」时，已下载但音质与所选不同的歌会按新音质重新下载（如 128k 升级到 FLAC）；关闭则一律跳过已下载。默认开启。",
+                "开启后，已下载但音质不同的歌会按新音质重下；关闭则跳过已下载。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
         }
 
+        GroupTitle("歌单")
         Section("歌单备份") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvPill(
@@ -466,7 +472,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "备份：把「我喜欢的」、播放历史和自建歌单导出成一个 JSON 文件，存在下载目录；换电视、重装后用「恢复歌单」选那个文件导回来。",
+                "把「我喜欢的」、播放历史和自建歌单导出成 JSON 文件，存在下载目录。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
@@ -475,6 +481,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
         SyncSection()
 
+        GroupTitle("音源")
         Section("自定义音源") {
             Text(
                 "粘贴 URL 自动远程拉取；直接粘贴脚本则按 JS 代码导入；或上传 .js 文件；扫码可在手机/电脑操作。",
@@ -582,13 +589,14 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        GroupTitle("关于")
         Section("调试") {
             ToggleRow("显示调试信息", settings.showDebugInfo) {
                 scope.launch { appContainer.settingsStore.update { it.copy(showDebugInfo = !it.showDebugInfo) } }
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "排查音源等问题时开启，平时不需要。目前包括：播放页歌手名下方显示获取播放地址、播放失败自动跳过、换音源等状态。",
+                "排查音源等问题时开启，平时不需要。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
@@ -601,7 +609,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "App 闪退时会自动记下当时的页面、焦点、按键和报错，只保存在本机，不上传。下次再闪退，进来看这里就知道是哪一步出的问题。注意：只能记 Kotlin 层的崩溃，原生层闪退记不到。",
+                "闪退时自动记下页面、焦点和报错，只保存在本机，不上传。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
@@ -1050,10 +1058,25 @@ private fun SyncSection() {
     }
 }
 
+/**
+ * 大栏标题（1.0.11 设置页简化）：6 大栏的标题，字大、上面留空，和下面的小节拉开距离。
+ * 本身不是可获焦控件，只起分隔作用；栏内还是原来的小节和开关/胶囊/按钮。
+ */
+@Composable
+private fun GroupTitle(title: String) {
+    Text(
+        title,
+        color = AppColors.AccentGreen,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 10.dp),
+    )
+}
+
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = AppColors.AccentGreen, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = AppColors.AccentGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         content()
     }
 }
