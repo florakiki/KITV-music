@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.tv.material3.Text
 import com.kitv.music.ui.components.TopNav
+import com.kitv.music.ui.components.rememberOverlayFocusRestore
 import com.kitv.music.di.CrashDiagnostics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -77,6 +78,12 @@ fun RootScreen(modifier: Modifier = Modifier) {
     var showPlayer by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     val recommendFocus = remember { FocusRequester() }
+    // 2026-11-30（1.0.13）：设置页顶栏往返专用。settingsTabFocus 是顶栏设置 tab
+    // 的确定入口（设置页最上面一行按上落在这里）；settingsFocusRestore 记住设置页
+    // 最上面一行上次落过焦点的那一项，顶栏按「下」直接送回去（空间搜索从顶栏下来
+    // 落点不可靠：从“我的列表”按下来回不到设置页、卡在顶栏）。
+    val settingsTabFocus = remember { FocusRequester() }
+    val settingsFocusRestore = rememberOverlayFocusRestore()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -179,11 +186,21 @@ fun RootScreen(modifier: Modifier = Modifier) {
                 Modifier.onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     if (e.key != Key.DirectionDown) return@onPreviewKeyEvent false
-                    val entry = appContainer.events.topOverlayEntry ?: return@onPreviewKeyEvent false
-                    runCatching { entry.focuser.requestFocus() }
-                    if (entry.isFocused()) return@onPreviewKeyEvent true
-                    scope.launch { entry.retry?.invoke() }
-                    true
+                    appContainer.events.topOverlayEntry?.let { entry ->
+                        runCatching { entry.focuser.requestFocus() }
+                        if (entry.isFocused()) return@onPreviewKeyEvent true
+                        scope.launch { entry.retry?.invoke() }
+                        return@onPreviewKeyEvent true
+                    }
+                    // 设置页按下（1.0.13）：没浮层时，顶栏按「下」回到设置页刚才离开的
+                    // 那一行。同步送（tryFocusSync）成了就吃掉；没记过（刚进设置页还
+                    // 没在里面落过焦点）或送失败就放行，走原来的空间搜索——宁可落点
+                    // 不准，也不吃掉按键卡住。
+                    if (section == NavSection.Settings) {
+                        val key = settingsFocusRestore.lastFocusedKey
+                        if (key != null && settingsFocusRestore.tryFocusSync(key)) return@onPreviewKeyEvent true
+                    }
+                    false
                 },
             ) {
                 TopNav(
@@ -199,6 +216,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                         }
                     },
                     recommendFocusRequester = recommendFocus,
+                    settingsFocusRequester = settingsTabFocus,
                     nowPlayingTitle = navBits.title,
                     nowPlayingIsPlaying = navBits.isPlaying,
                     onOpenPlayer = { showPlayer = true },
@@ -226,7 +244,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                         NavSection.Leaderboard -> LeaderboardScreen(onOpenPlayer = openPlayer)
                         NavSection.Songlist -> SonglistScreen(onOpenPlayer = openPlayer)
                         NavSection.Library -> LibraryScreen(onOpenPlayer = openPlayer)
-                        NavSection.Settings -> SettingsScreen()
+                        NavSection.Settings -> SettingsScreen(focusRestore = settingsFocusRestore, topBarFocusRequester = settingsTabFocus)
                     }
                 }
                 }

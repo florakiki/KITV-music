@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -80,6 +81,8 @@ import com.kitv.music.di.CrashDiagnostics
 import com.kitv.music.di.getLanIp
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.components.QrDialog
+import com.kitv.music.ui.components.OverlayFocusRestore
+import com.kitv.music.ui.components.rememberOverlayFocusRestore
 import com.kitv.music.ui.components.TvFocusable
 import com.kitv.music.ui.components.TvPill
 import com.kitv.music.ui.components.TvTextFieldHost
@@ -89,10 +92,16 @@ import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun SettingsScreen(modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    modifier: Modifier = Modifier,
+    // 1.0.13：顶栏往返专用。focusRestore 记住设置页最上面一行上次落过焦点的项，
+    // 顶栏按「下」直接送回去；topBarFocusRequester 是顶栏设置 tab 的确定入口，
+    // 最上面一行按上落在这里（不走空间搜索、不落到别的 tab 上）。
+    focusRestore: OverlayFocusRestore = rememberOverlayFocusRestore(),
+    topBarFocusRequester: FocusRequester? = null,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val importFocus = remember { FocusRequester() }
     val settings by appContainer.settingsStore.settings.collectAsState()
     val scripts by appContainer.scriptStore.scripts.collectAsState()
     var url by remember { mutableStateOf("") }
@@ -227,11 +236,21 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Quality.orderedHighToLow.reversed().forEach { q ->
+                // 1.0.13：最上面一行按上进顶栏（focusProperties.up → 设置 tab），下面
+                // 的行走栏内空间搜索。FlowRow 在这栏宽约 616dp 时第一行放 5 个胶囊
+                // （标准 128k / 高品 320k / 无损 FLAC / Hi-Res 24bit / Hi-Res 高解析），
+                // 所以 index < 5 的挂 up；多挂/少挂一个只影响落点是设置 tab 还是
+                // 别的 tab，按「下」回来都走 focusRestore，不会卡住。
+                // focusRestore.modifierFor 记下这一行，顶栏按「下」送回同一项。
+                Quality.orderedHighToLow.reversed().forEachIndexed { index, q ->
                     TvPill(
                         onClick = { scope.launch { appContainer.settingsStore.update { it.copy(preferredQuality = q) } } },
                         selected = settings.preferredQuality == q,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = focusRestore.modifierFor("quality:${q.name}")
+                            .let { m ->
+                                if (index < 5) m.focusProperties { topBarFocusRequester?.let { up = it } } else m
+                            },
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.tv.material3.Icon(
@@ -464,6 +483,10 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         }
                     },
                     selected = true,
+                    // 1.0.13：歌单栏最上面一行。up → 顶栏设置 tab；modifierFor 记下
+                    // 这一项，顶栏按「下」送回同一项。
+                    modifier = focusRestore.modifierFor("playlist:backup")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) { Text("备份歌单", fontSize = 14.sp) }
                 TvPill(
                     onClick = {
@@ -472,12 +495,18 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         }.onFailure { status = "未找到可用的文件选择器" }
                     },
                     selected = true,
+                    // 1.0.13：歌单栏最上面一行（同上）。
+                    modifier = focusRestore.modifierFor("playlist:restore")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) { Text("恢复歌单", fontSize = 14.sp) }
                 // 导入其他平台的歌单（1.0.12 新增入口）：点开就是现成的 SonglistImportDialog，
                 // 和“我的列表”页“+ 导入歌单”是同一个对话框，上面已经写着说明。
                 TvPill(
                     onClick = { showSonglistImport = true },
                     selected = true,
+                    // 1.0.13：歌单栏最上面一行（同上）。
+                    modifier = focusRestore.modifierFor("playlist:import")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) { Text("导入其他平台的歌单", fontSize = 14.sp) }
             }
             status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
@@ -513,7 +542,6 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 TvPill(
                     onClick = { importInput(scope, url) { status = it } },
                     selected = true,
-                    focusRequester = importFocus,
                 ) {
                     Text("导入", fontSize = 14.sp)
                 }
@@ -927,21 +955,40 @@ private fun SyncSection() {
 
     Section("局域网同步歌单") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvPill(onClick = { showQr = true }, selected = true) { Text("显示二维码", fontSize = 14.sp) }
+            // 1.0.13：按钮锁一行（maxLines=1 + 不换行 + 最小宽 120dp），两栏布局后
+            // 右栏变窄也不能把“显示二维码”折成两行。
+            TvPill(
+                onClick = { showQr = true },
+                selected = true,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 9.dp),
+                modifier = Modifier.widthIn(min = 120.dp),
+            ) { Text("显示二维码", fontSize = 14.sp, maxLines = 1, softWrap = false) }
         }
+        // 1.0.13：同步码不分段（“78 19 46”看着像 IP 地址“78.19.46.x”），本机地址
+        // 另起一行只出现一次；两行各贴各的标签，一眼分清哪个是码、哪个是地址。
         Text(
-            "本机同步码：${controller.myCode.chunked(2).joinToString(" ")}" +
-                (controller.myAddress()?.let { "（$it）" } ?: ""),
+            "本机同步码：${controller.myCode}",
             color = AppColors.TextSecondary,
             fontSize = 13.sp,
         )
-        if (discovered.isEmpty() && saved.isEmpty()) {
+        controller.myAddress()?.let {
+            Text("本机地址：$it", color = AppColors.TextSecondary, fontSize = 13.sp)
+        }
+        // 1.0.13：电视自己也会被 mDNS 发现（注册完成前名字过滤拦不住），按本机
+        // IP:端口把自己从发现列表里去掉，别让同一个 IP 出现两次。
+        val myAddr = controller.myAddress()
+        val others = discovered.filterNot { d ->
+            myAddr != null && d.host != null && "${d.host}:${d.port}" == myAddr
+        }
+        if (others.isEmpty() && saved.isEmpty()) {
             Text("还没发现设备：确认手机也在同步页、连着同一个 WiFi；或让手机扫上面的二维码。", color = AppColors.TextMuted, fontSize = 12.sp)
         }
-        discovered.forEach { d ->
+        others.forEach { d ->
             val savedPeer = controller.savedPeerFor(d.host ?: "", d.port)
+            // 1.0.13：标签缩短——“点一下填同步码”去掉，配对框里已经写了怎么填；
+            // 原标签太长会在卡里折行，“码”字单独掉到第二行。
             ToggleRow(
-                "${d.displayName}（${d.host}:${d.port}）" + if (savedPeer == null) " — 未配对，点一下填同步码" else "",
+                "${d.displayName}（${d.host}:${d.port}）" + if (savedPeer == null) " — 未配对" else "",
                 savedPeer?.let { it.id in selected } ?: false,
             ) {
                 if (savedPeer != null) {
