@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,12 +55,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.kitv.music.data.model.SourceID
+import com.kitv.music.data.model.Track
 import com.kitv.music.playback.LyricParser
+import com.kitv.music.source.catalog.AlbumInfo
+import com.kitv.music.source.catalog.ArtistInfo
+import com.kitv.music.ui.components.groupAlbums
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.theme.AppColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -81,11 +89,46 @@ fun MobilePlayerScreen(
     // 点一下封面/歌词区隐藏底部控制栏（进度条 + 控制键 + 收藏行），再点一下显示回来。
     // 底部这一栏本来就没有实底面板，是透明底，不用改颜色。
     var controlsVisible by remember { mutableStateOf(true) }
+    var openArtist by remember { mutableStateOf<ArtistInfo?>(null) }
+    var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
+    var openingLink by remember { mutableStateOf<String?>(null) }
+    var linkMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(linkMessage) {
+        val message = linkMessage ?: return@LaunchedEffect
+        delay(3000)
+        if (linkMessage == message) linkMessage = null
+    }
 
     val track = state.currentTrack
     val isFavorite = track?.let { appContainer.libraryStore.isFavorite(it.id) } ?: false
     val activeLyric = if (lyrics.isEmpty()) -1 else LyricParser.activeIndex(state.positionMs / 1000.0, lyrics)
     val lyricListState = rememberLazyListState()
+
+    fun openSingerLink() {
+        val current = track ?: return
+        if (openingLink != null) return
+        openingLink = "歌手页"
+        linkMessage = null
+        scope.launch {
+            val artist = runCatching { resolveArtistForTrack(current) }.getOrNull()
+            openingLink = null
+            if (controller.state.value.currentTrack?.id != current.id) return@launch
+            if (artist != null) openArtist = artist else linkMessage = "歌手页暂时拉不到"
+        }
+    }
+
+    fun openAlbumLink() {
+        val current = track ?: return
+        if (openingLink != null) return
+        openingLink = "专辑"
+        linkMessage = null
+        scope.launch {
+            val album = runCatching { resolveAlbumForTrack(current) }.getOrNull()
+            openingLink = null
+            if (controller.state.value.currentTrack?.id != current.id) return@launch
+            if (album != null) openAlbum = album else linkMessage = "专辑暂时拉不到"
+        }
+    }
 
     // 黑胶转动：播的时候转，暂停马上停。
     val rotation = remember { Animatable(0f) }
@@ -102,8 +145,9 @@ fun MobilePlayerScreen(
         }
     }
 
+    Box(modifier.fillMaxSize()) {
     Column(
-        modifier.fillMaxSize().background(AppColors.BgDeep).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(AppColors.BgDeep).padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
@@ -307,20 +351,90 @@ fun MobilePlayerScreen(
                 )
             }
             Text("我喜欢", fontSize = 14.sp, color = AppColors.TextSecondary)
-            Spacer(Modifier.weight(1f))
             val statusText = state.error ?: state.warning
-            if (state.resolving) {
-                Text("正在获取播放地址…", fontSize = 12.sp, color = AppColors.TextMuted)
-            } else if (statusText != null) {
-                Text(
-                    statusText,
-                    fontSize = 12.sp,
-                    color = if (state.error != null) AppColors.Danger else AppColors.Warning,
-                )
+            when {
+                state.resolving -> {
+                    Spacer(Modifier.weight(1f))
+                    Text("正在获取播放地址…", fontSize = 12.sp, color = AppColors.TextMuted)
+                }
+                statusText != null -> {
+                    // 警告/报错出现时临时顶替右边歌手、专辑入口，消失后入口自动恢复。
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        statusText,
+                        fontSize = 12.sp,
+                        color = if (state.error != null) AppColors.Danger else AppColors.Warning,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                openingLink != null -> {
+                    Spacer(Modifier.weight(1f))
+                    Text("正在打开${openingLink}…", fontSize = 12.sp, color = AppColors.TextMuted)
+                }
+                linkMessage != null -> {
+                    Spacer(Modifier.weight(1f))
+                    Text(linkMessage!!, fontSize = 12.sp, color = AppColors.TextMuted)
+                }
+                track != null -> {
+                    val singerName = primarySingerName(track.singer)
+                    val albumName = validAlbumName(track.albumName)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (singerName.isNotEmpty()) {
+                            BottomLinkEntry(
+                                label = "歌手",
+                                name = singerName,
+                                modifier = Modifier.weight(1f, fill = false),
+                                onClick = { openSingerLink() },
+                            )
+                        }
+                        if (albumName != null) {
+                            if (singerName.isNotEmpty()) Spacer(Modifier.width(10.dp))
+                            BottomLinkEntry(
+                                label = "专辑",
+                                name = albumName,
+                                modifier = Modifier.weight(1.2f, fill = false),
+                                onClick = { openAlbumLink() },
+                            )
+                        }
+                    }
+                }
+                else -> Spacer(Modifier.weight(1f))
             }
         }
             }
         }
+    }
+
+    openArtist?.let { artist ->
+        ArtistDetailView(
+            artist = artist,
+            playingId = track?.id,
+            onBack = { openArtist = null },
+            onOpenPlayer = {
+                openArtist = null
+                openAlbum = null
+            },
+            onOpenAlbum = { info -> openAlbum = info },
+        )
+    }
+    openAlbum?.let { album ->
+        AlbumDetailView(
+            info = album,
+            playingId = track?.id,
+            onBack = { openAlbum = null },
+            onOpenPlayer = {
+                openArtist = null
+                openAlbum = null
+            },
+        )
+    }
     }
 
     if (showQueue) {
@@ -332,6 +446,124 @@ fun MobilePlayerScreen(
             },
         )
     }
+}
+
+/** 底栏文字入口（方案一）：浅灰标签 + 灰色名字 + ›，名字太长省略号截断。 */
+@Composable
+private fun BottomLinkEntry(
+    label: String,
+    name: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 12.sp, color = AppColors.TextMuted, maxLines = 1)
+        Spacer(Modifier.width(4.dp))
+        Text(
+            name,
+            fontSize = 13.sp,
+            color = AppColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(" ›", fontSize = 13.sp, color = AppColors.TextMuted, maxLines = 1)
+    }
+}
+
+/** 多歌手时取第一个歌手作为底栏入口和歌手页目标。 */
+private fun primarySingerName(raw: String): String {
+    val name = raw.split(
+        Regex("""\s*/\s*|、|，|,|\s+feat\.?\s+|\s+ft\.?\s+""", RegexOption.IGNORE_CASE),
+    ).firstOrNull()?.trim().orEmpty()
+    return if (name == "未知歌手" || name == "未知") "" else name
+}
+
+private fun validAlbumName(raw: String?): String? {
+    val name = raw?.trim().orEmpty()
+    return name.takeIf { it.isNotEmpty() && it != "未知专辑" && it != "未知" }
+}
+
+/**
+ * 当前歌曲模型没有通用歌手编号（酷我搜索结果在 extras 里带 artistId）。
+ * 其余情况按歌手名精确搜索：先同源，查不到再四源一起查，只认名字完全对得上的，
+ * 避免点进去是另一个同名/近名歌手。
+ */
+private suspend fun resolveArtistForTrack(track: Track): ArtistInfo? {
+    val name = primarySingerName(track.singer)
+    if (name.isEmpty()) return null
+    if (track.source == SourceID.KW) {
+        track.extras["artistId"]?.takeIf { it.isNotBlank() }?.let { artistId ->
+            return ArtistInfo(source = SourceID.KW, id = artistId, name = name)
+        }
+    }
+    fun exact(list: List<ArtistInfo>): ArtistInfo? = list
+        .filter { it.name.trim().equals(name, ignoreCase = true) }
+        .sortedWith(compareBy<ArtistInfo> { if (it.source == track.source) 0 else 1 }
+            .thenBy { if (it.picURL.isNullOrBlank()) 1 else 0 })
+        .firstOrNull()
+    if (track.source in listOf(SourceID.TX, SourceID.KG, SourceID.KW, SourceID.WY)) {
+        exact(appContainer.artists.searchArtists(name, track.source))?.let { return it }
+    }
+    return exact(appContainer.artists.searchArtists(name, null))
+}
+
+/**
+ * 专辑入口：歌曲自带 albumName / albumId（QQ 详情键优先 extras.albumMid），
+ * QQ / 酷狗 / 酷我可直接进现有专辑详情。网易详情常被验证码挡、咪咕没有详情接口、
+ * 或歌曲缺专辑编号时，先按「歌手 + 专辑名」搜索并按专辑聚合，拿聚合曲目兜底；
+ * 搜不到也至少把当前歌放进 fallbackTracks，不进空页。
+ */
+private suspend fun resolveAlbumForTrack(track: Track): AlbumInfo? {
+    val albumName = validAlbumName(track.albumName) ?: return null
+    val singerName = primarySingerName(track.singer).ifEmpty { track.singer }
+    val albumId = track.albumId?.takeIf { it.isNotBlank() }
+    val detailKey = when (track.source) {
+        SourceID.TX -> track.extras["albumMid"]?.takeIf { it.isNotBlank() } ?: albumId ?: albumName
+        else -> albumId ?: albumName
+    }
+    val base = AlbumInfo(
+        source = track.source,
+        id = albumId ?: albumName,
+        name = albumName,
+        singer = track.singer,
+        picURL = track.picURL,
+        detailKey = detailKey,
+        fallbackTracks = listOf(track),
+    )
+    val needsSearch = track.source == SourceID.WY || track.source == SourceID.MG ||
+        track.source == SourceID.LOCAL || albumId == null ||
+        (track.source == SourceID.TX && track.extras["albumMid"].isNullOrBlank())
+    if (!needsSearch) return base
+    val searched = runCatching {
+        appContainer.catalogs.searchAll("$singerName $albumName")
+    }.getOrDefault(emptyList())
+    val group = groupAlbums(searched)
+        .filter { it.name.trim().equals(albumName, ignoreCase = true) }
+        .filter {
+            val groupSinger = primarySingerName(it.singer)
+            groupSinger.equals(singerName, ignoreCase = true) ||
+                it.singer.contains(singerName, ignoreCase = true) ||
+                singerName.contains(groupSinger, ignoreCase = true)
+        }
+        .sortedWith(compareByDescending<com.kitv.music.ui.components.AlbumGroup> { it.source == track.source }
+            .thenByDescending { it.tracks.size })
+        .firstOrNull() ?: return base
+    val info = group.toAlbumInfo()
+    val fallback = if (group.source == track.source) {
+        (listOf(track) + info.fallbackTracks).distinctBy { it.id }
+    } else {
+        info.fallbackTracks
+    }
+    return info.copy(
+        picURL = info.picURL ?: track.picURL,
+        fallbackTracks = fallback,
+    )
 }
 
 @Composable

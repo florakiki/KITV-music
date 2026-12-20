@@ -18,7 +18,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.kitv.music.data.store.PlaybackSnapshot
 import com.kitv.music.data.model.Quality
@@ -1259,10 +1261,26 @@ class PlaybackController(
 
     // MARK: - :playback 进程连接与死亡恢复（第十五轮）
 
-    /** 远程播放器的回调（MediaController.Listener）：只关心断开（:playback 死了）。 */
+    /**
+     * 远程播放器的回调（MediaController.Listener）：断开（:playback 死了），
+     * 加 :playback 广播回来的车机/蓝牙切歌请求（队列在这边，走界面同款
+     * next()/prev()，随机/循环规则一致）。
+     */
     private val controllerListener = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) {
             handlePlaybackProcessDeath(controller)
+        }
+
+        override fun onCustomCommand(
+            controller: MediaController,
+            command: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (command.customAction) {
+                PlaybackService.CMD_SKIP_NEXT -> next()
+                PlaybackService.CMD_SKIP_PREVIOUS -> prev()
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
 

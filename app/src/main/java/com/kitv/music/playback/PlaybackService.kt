@@ -1,15 +1,19 @@
 package com.kitv.music.playback
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.util.Log
+import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -58,6 +62,12 @@ class PlaybackService : MediaSessionService() {
         const val CMD_SET_FORCE_SOFTWARE_DECODING = "com.kitv.music.playback.SET_FORCE_SOFTWARE_DECODING"
         const val CMD_SET_GAIN_ENABLED = "com.kitv.music.playback.SET_GAIN_ENABLED"
         const val CMD_REGISTER_LEVEL_MESSENGER = "com.kitv.music.playback.REGISTER_LEVEL_MESSENGER"
+
+        /** :playback → 主进程的广播命令：车机 / 蓝牙耳机的上一首、下一首。
+         *  队列在主进程（PlaybackController），ExoPlayer 里永远只有一首，
+         *  session 收到切歌只能转发回主进程走它自己的 next()/prev()。 */
+        const val CMD_SKIP_NEXT = "com.kitv.music.playback.SKIP_NEXT"
+        const val CMD_SKIP_PREVIOUS = "com.kitv.music.playback.SKIP_PREVIOUS"
 
         /** 命令参数：开关值 / 音量 Messenger。 */
         const val ARG_ENABLED = "enabled"
@@ -155,7 +165,7 @@ class PlaybackService : MediaSessionService() {
             }
         })
         mediaSession = runCatching {
-            MediaSession.Builder(this, exoPlayer)
+            MediaSession.Builder(this, QueueForwardingPlayer(exoPlayer))
                 .setCallback(SessionCallback())
                 .build()
         }.getOrElse { e ->
@@ -197,8 +207,82 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** 把切歌请求广播回主进程（队列在那边）。主进程没连上就丢掉——
+     *  没连上说明 App 没在播歌，车机键本来也不该有反应。 */
+    private fun broadcastSkip(action: String) {
+        Log.d(TAG, "media skip request: $action")
+        mediaSession?.broadcastCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    /**
+     * 给 ExoPlayer 包一层再交给 MediaSession（2026-12-18 车机下一首没反应）。
+     *
+     * 根子：队列在主进程 PlaybackController 里管，ExoPlayer 每次只装一首
+     * （setMediaItem 单曲），media3 按播放器状态算可用命令，单曲就没有
+     * COMMAND_SEEK_TO_NEXT/PREVIOUS_MEDIA_ITEM，系统 PlaybackState 里也就
+     * 没有 ACTION_SKIP_TO_NEXT——奔驰中控 / 方向盘 / 蓝牙耳机按下一首，
+     * 系统要么不发、要么发了被 session 拒掉，歌纹丝不动。播放/暂停一直
+     * 能用，就是因为那个命令单曲也有。
+     *
+     * 修法：声明切歌和快进快退命令可用（系统据此给车机放行下一首键、
+     * 通知栏也出上一首/下一首按钮），seekToNext/Previous 不动 ExoPlayer，
+     * 广播回主进程走队列的 next()/prev()（随机、循环、上一首回开头
+     * 那些规则都在那边，跟界面按钮完全一致）。快进快退走 ExoPlayer
+     * 自带步进，单曲内 seek 本来就通。
+     */
+    private inner class QueueForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands =
+            super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_FORWARD)
+                .add(Player.COMMAND_SEEK_BACK)
+                .build()
+
+        override fun isCommandAvailable(command: Int): Boolean =
+            command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
+                command == Player.COMMAND_SEEK_FORWARD ||
+                command == Player.COMMAND_SEEK_BACK ||
+                super.isCommandAvailable(command)
+
+        override fun seekToNextMediaItem() = broadcastSkip(CMD_SKIP_NEXT)
+
+        override fun seekToPreviousMediaItem() = broadcastSkip(CMD_SKIP_PREVIOUS)
+    }
+
     /** 主进程发来的自定义命令：强制软件解码、增益开关、注册音量 Messenger。 */
     private inner class SessionCallback : MediaSession.Callback {
+        /**
+         * 媒体按键（车机中控/方向盘、蓝牙耳机经 AVRCP 发来的 KEYCODE_MEDIA_*）。
+         * 上一首/下一首在这里明确接住转发回主进程并吞掉事件，不靠 media3
+         * 默认处理去查命令可用性；长按的重复事件不重复切歌。其余键
+         * （播放/暂停、快进快退、耳机线控）交回默认处理。
+         */
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            val keyEvent: KeyEvent? = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+            if (keyEvent != null &&
+                (keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+                    keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            ) {
+                if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                    broadcastSkip(
+                        if (keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                            CMD_SKIP_NEXT
+                        } else {
+                            CMD_SKIP_PREVIOUS
+                        },
+                    )
+                }
+                return true
+            }
+            return super.onMediaButtonEvent(session, controllerInfo, intent)
+        }
+
         @Suppress("DEPRECATION")
         override fun onCustomCommand(
             session: MediaSession,

@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +67,12 @@ import com.kitv.music.data.model.Track
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.fetchOr
 import com.kitv.music.ui.playList
+import com.kitv.music.ui.recommend.MixedKind
 import com.kitv.music.ui.recommend.buildGuessYouLike
+import com.kitv.music.ui.recommend.fetchMixedBoardCovers
+import com.kitv.music.ui.recommend.mixedBoards
+import com.kitv.music.ui.recommend.mixedKindColors
+import com.kitv.music.ui.recommend.pickMixedBoard
 import com.kitv.music.ui.theme.AppColors
 
 /**
@@ -101,17 +107,51 @@ fun MobileHomeScreen(
     var openArtist by remember { mutableStateOf<com.kitv.music.source.catalog.ArtistInfo?>(null) }
     var openAlbumInfo by remember { mutableStateOf<com.kitv.music.source.catalog.AlbumInfo?>(null) }
     val playingId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
+    // 混排海报行实时数据：refreshTick 每次打开推荐页 +1，触发猜你喜欢 / 榜单封面 /
+    // 专辑卡重拉；boardCovers / albumCard 拉不到时保留上次的，不空白。
+    var refreshTick by remember { mutableStateOf(0) }
+    var boardCovers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var albumCard by remember {
+        mutableStateOf<Pair<com.kitv.music.source.catalog.AlbumInfo, List<Track>>?>(null)
+    }
 
+    // 每次打开推荐页实时拉一遍（每日30首按天换、推荐歌单跟着源走）；
+    // 拉不到时 HomeStore 保留上次数据 / 磁盘缓存垫底，不空白。
+    LaunchedEffect(Unit) {
+        appContainer.homeStore.loadIfNeeded(settings.homeSources, force = true)
+        refreshTick++
+    }
     LaunchedEffect(settings.homeSources) {
         appContainer.homeStore.loadIfNeeded(settings.homeSources)
     }
-    LaunchedEffect(history, loved, settings.homeSources) {
+    LaunchedEffect(history, loved, settings.homeSources, refreshTick) {
         guessTracks = runCatching {
             buildGuessYouLike(appContainer.catalogs, appContainer.boards, settings.homeSources, history.tracks, loved.tracks)
         }.getOrDefault(emptyList())
     }
     LaunchedEffect(Unit) {
         hotSingers = runCatching { appContainer.artists.hotSingers(com.kitv.music.source.catalog.SingerRegion.ALL, 10) }.getOrDefault(emptyList())
+    }
+    // 榜单海报封面：进页面实时拉各源榜单当前封面，拉空保留上次的。
+    LaunchedEffect(refreshTick, settings.homeSources) {
+        val got = runCatching {
+            fetchMixedBoardCovers(appContainer.boards, settings.homeSources)
+        }.getOrDefault(emptyMap())
+        if (got.isNotEmpty()) boardCovers = got
+    }
+    // 专辑推荐卡：热门歌手（优先酷狗，专辑详情接口稳）第一张专辑，曲目预拉好，
+    // 点进去直接是专辑歌单；拉不到就不出这张卡，旧卡保留不闪没。
+    LaunchedEffect(hotSingers, refreshTick) {
+        val singer = hotSingers.firstOrNull { it.source == SourceID.KG } ?: hotSingers.firstOrNull()
+            ?: return@LaunchedEffect
+        val album = runCatching {
+            appContainer.artists.fetchArtistAlbumsPage(singer, 0).items
+                .firstOrNull { !it.picURL.isNullOrBlank() }
+        }.getOrNull() ?: return@LaunchedEffect
+        val tracks = runCatching { appContainer.artists.fetchAlbumDetail(album) }
+            .getOrDefault(emptyList())
+            .ifEmpty { album.fallbackTracks }
+        if (tracks.isNotEmpty()) albumCard = album to tracks
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -191,36 +231,37 @@ fun MobileHomeScreen(
 
         when (tab) {
             0 -> {
-                // 新区放最前面，跟电视端一致：每日30首 → 猜你喜欢 → 原来的顺序。
-                // 空的时候整段不画，不留空白标题。
-                if (home.daily30.isNotEmpty()) {
+                // 混排海报行（Yang 2026-12-20 定版，照 QQ音乐）：原来每日30首 / 猜你喜欢
+                // 各占一整行歌曲卡，合并成一排横滑海报，每张类型不同，点海报进对应页面。
+                // 数据每次打开实时拉（见上面 refreshTick），拉不到用上次的，不空白；
+                // 某个种类没数据就不出那张卡，不拿重复卡填数。
+                val mixedCards = buildMixedCardsMobile(
+                    guessTracks = guessTracks,
+                    daily30 = home.daily30,
+                    recommendations = home.recommendations,
+                    hotSingerPic = hotSingers.firstOrNull()?.picURL,
+                    hasSingers = hotSingers.isNotEmpty(),
+                    albumCard = albumCard,
+                    homeSources = settings.homeSources,
+                    boardCovers = boardCovers,
+                    onOpenTrackList = { openTrackList = it },
+                    onOpenBoard = onOpenBoard,
+                    onOpenSonglist = onOpenSonglist,
+                    onOpenSingers = { showSingers = true },
+                )
+                if (mixedCards.isNotEmpty()) {
                     item {
-                        SectionHeader("每日30首", actionLabel = null) {}
+                        SectionHeader("精选推荐", actionLabel = null) {}
                         Spacer(Modifier.height(4.dp))
                     }
                     item {
-                        TrackCardRowMobile(
-                            home.daily30,
-                            onViewAll = { openTrackList = TrackListDetail("每日30首", "每天更新", home.daily30) },
-                        ) { index ->
-                            playList(home.daily30, index)
-                            onOpenPlayer()
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
-                if (guessTracks.isNotEmpty()) {
-                    item {
-                        SectionHeader("猜你喜欢", actionLabel = null) {}
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    item {
-                        TrackCardRowMobile(
-                            guessTracks,
-                            onViewAll = { openTrackList = TrackListDetail("猜你喜欢", null, guessTracks) },
-                        ) { index ->
-                            playList(guessTracks, index)
-                            onOpenPlayer()
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            items(mixedCards, key = { it.kind.name }) { card ->
+                                MixedPosterCardMobile(card)
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
@@ -318,6 +359,13 @@ fun MobileHomeScreen(
                 }
                 items(history.tracks.take(5)) { track ->
                     val playingId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
+    // 混排海报行实时数据：refreshTick 每次打开推荐页 +1，触发猜你喜欢 / 榜单封面 /
+    // 专辑卡重拉；boardCovers / albumCard 拉不到时保留上次的，不空白。
+    var refreshTick by remember { mutableStateOf(0) }
+    var boardCovers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var albumCard by remember {
+        mutableStateOf<Pair<com.kitv.music.source.catalog.AlbumInfo, List<Track>>?>(null)
+    }
                     TrackRowMobile(
                         track = track,
                         isPlaying = track.id == playingId,
@@ -499,7 +547,8 @@ private fun AllSonglistsGrid(columns: Int, onOpen: (SonglistInfo) -> Unit) {
                 val got = runCatching { svc.fetchRecommended(order, SonglistTag.ALL, 1) }.getOrDefault(emptyList())
                 out += got.take(8)
             }
-            out
+            // 多源同名歌单只留一张，不一排重复。
+            out.distinctBy { it.name.trim().lowercase() }
         }
         loading = false
     }
@@ -573,84 +622,137 @@ private fun BoardsTab(onOpenBoard: (BoardInfo) -> Unit) {
     }
 }
 
+/** 混排海报卡（手机）：种类 + 标题 + 副标题 + 当前封面，点卡进对应页面。 */
+private data class MixedCardMobile(
+    val kind: MixedKind,
+    val title: String,
+    val subtitle: String,
+    val picURL: String?,
+    val onClick: () -> Unit,
+)
+
 /**
- * 新区（每日30首 / 猜你喜欢）的横排歌曲卡片行：前 12 首，点卡片直接播整段队列。
- * 手机触屏版，不带电视那套焦点逻辑；只显示歌名 + 歌手，不显示平台来源。
+ * 组混排海报行：猜你喜欢 / 每日30首 / 新歌 / 热门歌单 / 飙升 / 歌手 / 热歌 /
+ * 专辑 / 各类榜单交错排，每张类型不同。没数据的种类不出卡。
+ * 封面都取当前数据第一张图（榜单封面进页面时实时拉，见 boardCovers）。
  */
-@Composable
-private fun TrackCardRowMobile(
-    tracks: List<Track>,
-    onViewAll: (() -> Unit)? = null,
-    onPlay: (Int) -> Unit,
-) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
-    ) {
-        itemsIndexed(tracks.take(12), key = { _, it -> it.id }) { index, track ->
-            Column(
-                modifier = Modifier
-                    .width(128.dp)
-                    .clickable { onPlay(index) },
-            ) {
-                CoverImage(
-                    track.picURL,
-                    Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    track.name,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AppColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (track.singer.isNotBlank()) {
-                    Text(
-                        track.singer,
-                        fontSize = 12.sp,
-                        color = AppColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        // 行末尾的“查看全部”卡片（和电视端同逻辑）：和歌曲卡片同宽，点它进完整列表。
-        if (onViewAll != null) {
-            item {
-                ViewAllTrackCardMobile(onClick = onViewAll)
-            }
-        }
+private fun buildMixedCardsMobile(
+    guessTracks: List<Track>,
+    daily30: List<Track>,
+    recommendations: List<SonglistInfo>,
+    hotSingerPic: String?,
+    hasSingers: Boolean,
+    albumCard: Pair<com.kitv.music.source.catalog.AlbumInfo, List<Track>>?,
+    homeSources: Set<SourceID>,
+    boardCovers: Map<String, String>,
+    onOpenTrackList: (TrackListDetail) -> Unit,
+    onOpenBoard: (BoardInfo) -> Unit,
+    onOpenSonglist: (SonglistInfo) -> Unit,
+    onOpenSingers: () -> Unit,
+): List<MixedCardMobile> {
+    fun boardCard(kind: MixedKind): MixedCardMobile? {
+        val def = mixedBoards.firstOrNull { it.kind == kind } ?: return null
+        val board = pickMixedBoard(def, homeSources) ?: return null
+        return MixedCardMobile(
+            kind, def.title, def.subtitle,
+            boardCovers["${board.source.key}_${board.bangid}"],
+        ) { onOpenBoard(board) }
     }
+    val cards = mutableListOf<MixedCardMobile>()
+    if (guessTracks.isNotEmpty()) cards += MixedCardMobile(
+        MixedKind.GUESS, "猜你喜欢", "为你推荐",
+        guessTracks.firstOrNull { !it.picURL.isNullOrBlank() }?.picURL,
+    ) { onOpenTrackList(TrackListDetail("猜你喜欢", null, guessTracks)) }
+    if (daily30.isNotEmpty()) cards += MixedCardMobile(
+        MixedKind.DAILY30, "每日30首", "每天更新",
+        daily30.firstOrNull { !it.picURL.isNullOrBlank() }?.picURL,
+    ) { onOpenTrackList(TrackListDetail("每日30首", "每天更新", daily30)) }
+    boardCard(MixedKind.NEW)?.let { cards += it }
+    recommendations.firstOrNull()?.let { first ->
+        cards += MixedCardMobile(
+            MixedKind.PLAYLIST, "热门歌单", first.name, first.picURL,
+        ) { onOpenSonglist(first) }
+    }
+    boardCard(MixedKind.RISING)?.let { cards += it }
+    if (hasSingers) cards += MixedCardMobile(
+        MixedKind.SINGERS, "歌手推荐", "热门歌手", hotSingerPic,
+    ) { onOpenSingers() }
+    boardCard(MixedKind.HOT)?.let { cards += it }
+    albumCard?.let { (album, tracks) ->
+        cards += MixedCardMobile(
+            MixedKind.ALBUM, "专辑推荐", album.name, album.picURL,
+        ) { onOpenTrackList(TrackListDetail(album.name, album.singer, tracks)) }
+    }
+    // 其余榜单种类接着排：网络热歌 / 华语 / 欧美 / 国风 / 影视 / 说唱 / DJ / 韩语 / 日语 / 经典。
+    for (kind in listOf(
+        MixedKind.NETWORK, MixedKind.CHINESE, MixedKind.WESTERN, MixedKind.GUOFENG,
+        MixedKind.FILM, MixedKind.RAP, MixedKind.DJ, MixedKind.KOREAN,
+        MixedKind.JAPANESE, MixedKind.CLASSIC,
+    )) {
+        boardCard(kind)?.let { cards += it }
+    }
+    return cards
 }
 
-/** 横排歌曲行末尾的“查看全部”卡片（手机）：和歌曲卡片同宽 128.dp，绿底正方形 + “查看全部”。 */
+/** 混排海报卡画法：正方形海报（封面图，没有就渐变底 + 大标题）+ 标题 + 副标题。 */
 @Composable
-private fun ViewAllTrackCardMobile(onClick: () -> Unit) {
+private fun MixedPosterCardMobile(card: MixedCardMobile) {
+    val (colorStart, colorEnd) = mixedKindColors(card.kind)
     Column(
-        modifier = Modifier.width(128.dp).clickable { onClick() },
+        modifier = Modifier
+            .width(128.dp)
+            .clickable { card.onClick() },
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(AppColors.BrandPrimary),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    Brush.linearGradient(listOf(Color(colorStart), Color(colorEnd))),
+                ),
         ) {
-            Text("查看全部", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (!card.picURL.isNullOrBlank()) {
+                CoverImage(card.picURL, Modifier.fillMaxSize())
+                // 底部压暗一层，标题在图上也看得清。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f)),
+                            ),
+                        ),
+                )
+            }
+            Text(
+                card.title,
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp),
+            )
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "查看全部",
+            card.title,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = AppColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // 占一行歌手名的高度，和歌曲卡片对齐。
-        Text(" ", fontSize = 12.sp, color = AppColors.TextSecondary, maxLines = 1)
+        Text(
+            card.subtitle,
+            fontSize = 12.sp,
+            color = AppColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

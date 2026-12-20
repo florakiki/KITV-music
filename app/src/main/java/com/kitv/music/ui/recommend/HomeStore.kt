@@ -75,9 +75,13 @@ private fun HomeCache.toState(): HomeState = HomeState(
         val src = SourceID.fromKey(h.source) ?: return@mapNotNull null
         HeroItem(info, src)
     },
-    recommendations = recommendations.mapNotNull { it.toSonglistInfo() },
+    recommendations = recommendations.mapNotNull { it.toSonglistInfo() }.distinctByName(),
     sources = sources.mapNotNull { SourceID.fromKey(it) },
 )
+
+/** 同名歌单只留一张（名字去空格转小写比）：多源同名 / 同一歌单重复出现时不占一排。 */
+private fun List<SonglistInfo>.distinctByName(): List<SonglistInfo> =
+    distinctBy { it.name.trim().lowercase() }
 
 /**
  * Backs the discover (home) page right column. Implements the data flow in spec
@@ -166,10 +170,14 @@ class HomeStore(
                 launch {
                     val (heroes, recommendations) = songlistsDeferred.await()
                     _state.update {
+                        // 实时刷新拉空了（断网 / 接口挂）不顶掉上次的数据：
+                        // 页面继续显示缓存那批，不空白；拉到新的才换。
+                        val keepOld = heroes.isEmpty() && recommendations.isEmpty() &&
+                            (it.heroes.isNotEmpty() || it.recommendations.isNotEmpty())
                         it.copy(
                             isLoading = false,
-                            heroes = heroes,
-                            recommendations = recommendations,
+                            heroes = if (keepOld) it.heroes else heroes,
+                            recommendations = if (keepOld) it.recommendations else recommendations,
                             sources = srcs,
                         )
                     }
@@ -177,7 +185,8 @@ class HomeStore(
                 }
                 launch {
                     val daily = dailyDeferred.await()
-                    _state.update { it.copy(daily30 = daily) }
+                    // 每日30首拉空了保留上次的，不让混排海报和列表突然没了。
+                    _state.update { if (daily.isEmpty()) it else it.copy(daily30 = daily) }
                 }
             }
         }
@@ -197,7 +206,9 @@ class HomeStore(
                 .getOrDefault(emptyList())
         } else emptyList()
         if (qqSonglists.isNotEmpty()) {
-            return listOf(HeroItem(qqSonglists.first(), SourceID.TX)) to qqSonglists.drop(1).take(12)
+            // 同名歌单去重后取 13 张（1 hero + 12 推荐），空位由后面 36 张里补齐。
+            val deduped = qqSonglists.distinctByName()
+            return listOf(HeroItem(deduped.first(), SourceID.TX)) to deduped.drop(1).take(12)
         }
         // Section 3 step 1: parallel songlist fetch per source.
         val groups: Map<SourceID, List<SonglistInfo>> = coroutineScope {
@@ -217,13 +228,20 @@ class HomeStore(
         val heroes = srcs.mapNotNull { s -> groups[s]?.firstOrNull()?.let { HeroItem(it, s) } }
 
         // Step 3: recommendation tail interleave — never two in a row from the same source.
-        val tails = srcs.associateWith { groups[it].orEmpty().drop(1).take(8) }
+        val tails = srcs.associateWith { groups[it].orEmpty().drop(1) }
         val recs = mutableListOf<SonglistInfo>()
+        // 多源同名歌单只留一张（hero 已占的名字也不再进推荐排），空位继续往后补。
+        val seenNames = heroes.map { it.songlist.name.trim().lowercase() }.toMutableSet()
         val maxSize = tails.values.maxOfOrNull { it.size } ?: 0
         for (i in 0 until maxSize) {
-            for (s in srcs) tails[s]?.getOrNull(i)?.let { recs += it }
+            if (recs.size >= 12) break
+            for (s in srcs) {
+                if (recs.size >= 12) break
+                val item = tails[s]?.getOrNull(i) ?: continue
+                if (seenNames.add(item.name.trim().lowercase())) recs += item
+            }
         }
-        return heroes to recs.take(12)
+        return heroes to recs
     }
 
     /**

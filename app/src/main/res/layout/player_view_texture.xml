@@ -7,4 +7,6 @@
     app:resize_mode="fit"
     app:shutter_background_color="@android:color/transparent"
     app:surface_type="texture_view"
+    app:show_next_button="false"
+    app:show_previous_button="false"
     app:use_controller="true" />

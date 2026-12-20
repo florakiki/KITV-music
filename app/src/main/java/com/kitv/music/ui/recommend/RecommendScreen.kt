@@ -111,21 +111,50 @@ private fun RecommendGrid(
   var browseSingers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
   var openArtist by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.kitv.music.source.catalog.ArtistInfo?>(null) }
   var hotSingers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<com.kitv.music.source.catalog.ArtistInfo>>(emptyList()) }
+  // 混排海报行实时数据：refreshTick 每次打开推荐页 +1，触发猜你喜欢 / 榜单封面 /
+  // 专辑卡重拉；boardCovers / albumCard 拉不到时保留上次的，不空白。
+  var refreshTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
+  var boardCovers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Map<String, String>>(emptyMap()) }
+  var albumCard by androidx.compose.runtime.remember {
+    androidx.compose.runtime.mutableStateOf<Pair<com.kitv.music.source.catalog.AlbumInfo, List<com.kitv.music.data.model.Track>>?>(null)
+  }
   // 首页“歌手”区只放前 12 个热门歌手预览，点“查看全部”进浏览页再按地区拉。
-  androidx.compose.runtime.LaunchedEffect(Unit) {
-    hotSingers = runCatching {
+  androidx.compose.runtime.LaunchedEffect(refreshTick) {
+    val got = runCatching {
       appContainer.artists.hotSingers(com.kitv.music.source.catalog.SingerRegion.ALL, 12)
     }.getOrDefault(emptyList())
+    if (got.isNotEmpty()) hotSingers = got
+  }
+  // 榜单海报封面：进页面实时拉各源榜单当前封面，拉空保留上次的。
+  androidx.compose.runtime.LaunchedEffect(refreshTick, settings.homeSources) {
+    val got = runCatching {
+      fetchMixedBoardCovers(appContainer.boards, settings.homeSources)
+    }.getOrDefault(emptyMap())
+    if (got.isNotEmpty()) boardCovers = got
+  }
+  // 专辑推荐卡：热门歌手（优先酷狗）第一张专辑，曲目预拉好点进去直接是专辑歌单。
+  androidx.compose.runtime.LaunchedEffect(hotSingers, refreshTick) {
+    val singer = hotSingers.firstOrNull { it.source == com.kitv.music.data.model.SourceID.KG }
+      ?: hotSingers.firstOrNull() ?: return@LaunchedEffect
+    val album = runCatching {
+      appContainer.artists.fetchArtistAlbumsPage(singer, 0).items
+        .firstOrNull { !it.picURL.isNullOrBlank() }
+    }.getOrNull() ?: return@LaunchedEffect
+    val tracks = runCatching { appContainer.artists.fetchAlbumDetail(album) }
+      .getOrDefault(emptyList())
+      .ifEmpty { album.fallbackTracks }
+    if (tracks.isNotEmpty()) albumCard = album to tracks
   }
   // 猜你喜欢：本机播放历史 + 收藏推（见 GuessYouLike.kt），没历史时热门榜兜底。
   // 只读 libraryStore 的 StateFlow，不改它；历史 / 收藏 / 启用的音源一变就重算。
   val history by appContainer.libraryStore.history.collectAsState()
   val loved by appContainer.libraryStore.love.collectAsState()
   var guessTracks by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<com.kitv.music.data.model.Track>>(emptyList()) }
-  androidx.compose.runtime.LaunchedEffect(history, loved, settings.homeSources) {
-    guessTracks = runCatching {
+  androidx.compose.runtime.LaunchedEffect(history, loved, settings.homeSources, refreshTick) {
+    val got = runCatching {
       buildGuessYouLike(appContainer.catalogs, appContainer.boards, settings.homeSources, history.tracks, loved.tracks)
     }.getOrDefault(emptyList())
+    if (got.isNotEmpty()) guessTracks = got
   }
   // 进浮层之前记住点的那张卡片，出来时焦点回到那张卡片上（不是回首页）：浮层关掉时
   // 焦点是被整个清空的，不记就回不到点下去的位置。
@@ -164,13 +193,13 @@ private fun RecommendGrid(
         break
       }
       val d = appContainer.homeStore.state.value.daily30
-      if (d.isNotEmpty()) { firstKey = "daily30_${d[0].id}"; break }
+      if (d.isNotEmpty()) { firstKey = "mixed_DAILY30"; break }
       if (!appContainer.homeStore.state.value.isLoading) break
       delay(100)
     }
     if (firstKey == null) {
       firstKey = when {
-        guessTracks.isNotEmpty() -> "guess_${guessTracks[0].id}"
+        guessTracks.isNotEmpty() -> "mixed_GUESS"
         home.heroes.isNotEmpty() -> "songlist_${home.heroes[0].songlist.source.key}_${home.heroes[0].songlist.id}"
         home.recommendations.isNotEmpty() -> "songlist_${home.recommendations[0].source.key}_${home.recommendations[0].id}"
         else -> null
@@ -186,6 +215,12 @@ private fun RecommendGrid(
     }
   }
 
+  // 每次打开推荐页实时拉一遍（每日30首按天换、推荐歌单跟着源走）；
+  // 拉不到时 HomeStore 保留上次数据 / 磁盘缓存垫底，不空白。
+  androidx.compose.runtime.LaunchedEffect(Unit) {
+    appContainer.homeStore.loadIfNeeded(settings.homeSources, force = true)
+    refreshTick++
+  }
   androidx.compose.runtime.LaunchedEffect(settings.homeSources) {
     appContainer.homeStore.loadIfNeeded(settings.homeSources)
   }
@@ -201,6 +236,19 @@ private fun RecommendGrid(
         subtitle = info.author.takeIf { it.isNotBlank() },
         tracks = d?.tracks ?: emptyList(),
       )
+      loadingDetail = false
+    }
+  }
+
+  // 混排榜单卡点进去：现拉这个榜当前曲目，进详情浮层（和歌单卡同款）。
+  fun openBoard(board: com.kitv.music.data.model.BoardInfo) {
+    if (loadingDetail) return
+    scope.launch {
+      loadingDetail = true
+      val tracks = runCatching {
+        appContainer.boards.serviceFor(board.source)?.fetchTracks(board.bangid, 1)
+      }.getOrNull().orEmpty()
+      detail = DetailView(title = board.name, subtitle = null, tracks = tracks)
       loadingDetail = false
     }
   }
@@ -272,37 +320,50 @@ private fun RecommendGrid(
             }
           }
           item(key = "stats_row", span = { GridItemSpan(maxLineSpan) }) { StatsRow(onNavigate) }
-          // 每日30首：横排卡片（前 12 首），点卡片直接播，点“查看全部”进完整 30 首列表。
-          // 空的时候不画这段（接口全挂就当没有，不留空白标题）。
-          if (home.daily30.isNotEmpty()) {
-            item(key = "daily30_header", span = { GridItemSpan(maxLineSpan) }) {
-              SectionHeader("每日30首", "每天更新")
+          // 混排海报行（Yang 2026-12-20 定版，照 QQ音乐）：原来每日30首 / 猜你喜欢
+          // 各占一整行歌曲卡，合并成一排横滑海报，每张类型不同，点海报进对应页面。
+          // 数据每次打开实时拉，拉不到用上次的；没数据的种类不出卡，不重复填数。
+          val mixedCards = buildMixedCardsTv(
+            guessTracks = guessTracks,
+            daily30 = home.daily30,
+            recommendations = home.recommendations,
+            hotSingerPic = hotSingers.firstOrNull()?.picURL,
+            hasSingers = hotSingers.isNotEmpty(),
+            albumCard = albumCard,
+            homeSources = settings.homeSources,
+            boardCovers = boardCovers,
+            onOpenDetail = { title, subtitle, tracks ->
+              detail = DetailView(title, subtitle, tracks)
+            },
+            onOpenBoard = { board -> openBoard(board) },
+            onOpenSonglist = { info -> openSonglist(info) },
+            onOpenSingers = { browseSingers = true },
+          )
+          if (mixedCards.isNotEmpty()) {
+            item(key = "mixed_header", span = { GridItemSpan(maxLineSpan) }) {
+              SectionHeader("精选推荐", null)
             }
-            item(key = "daily30_row", span = { GridItemSpan(maxLineSpan) }) {
-              TrackCardRow(
-                tracks = home.daily30,
-                keyPrefix = "daily30",
-                restore = restore,
-                onPlay = { index -> playList(home.daily30, index); onOpenPlayer() },
-                cardWidth = posterW,
-                onViewAll = { detailEntryKey = "daily30_viewall"; detail = DetailView("每日30首", "每天更新", home.daily30) },
-              )
-            }
-          }
-          // 猜你喜欢紧接着它：同上，横排卡片 + 查看全部。
-          if (guessTracks.isNotEmpty()) {
-            item(key = "guess_header", span = { GridItemSpan(maxLineSpan) }) {
-              SectionHeader("猜你喜欢", null)
-            }
-            item(key = "guess_row", span = { GridItemSpan(maxLineSpan) }) {
-              TrackCardRow(
-                tracks = guessTracks,
-                keyPrefix = "guess",
-                restore = restore,
-                onPlay = { index -> playList(guessTracks, index); onOpenPlayer() },
-                cardWidth = posterW,
-                onViewAll = { detailEntryKey = "guess_viewall"; detail = DetailView("猜你喜欢", null, guessTracks) },
-              )
+            item(key = "mixed_row", span = { GridItemSpan(maxLineSpan) }) {
+              androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+              ) {
+                itemsIndexed(mixedCards, key = { _, it -> "mixed_${it.kind.name}" }) { _, card ->
+                  val cardKey = "mixed_${card.kind.name}"
+                  MixedPosterCardTv(
+                    card = card.copy(onClick = {
+                      // 浮层关掉后焦点回这张卡：入口 key 按种类记。
+                      when (card.kind) {
+                        MixedKind.SINGERS -> browseEntryKey = cardKey
+                        else -> detailEntryKey = cardKey
+                      }
+                      card.onClick()
+                    }),
+                    cardWidth = posterW,
+                    modifier = restore.modifierFor(cardKey),
+                  )
+                }
+              }
             }
           }
           // 推荐歌单放最后：每平台的第一张（heroes）+ 其余推荐，全部摊平成卡片网格，能往下滚。
@@ -592,44 +653,161 @@ private fun SingerViewAllCard(
   }
 }
 
+/** 混排海报卡（电视）：种类 + 标题 + 副标题 + 当前封面，点卡进对应页面。 */
+private data class MixedCardTv(
+  val kind: MixedKind,
+  val title: String,
+  val subtitle: String,
+  val picURL: String?,
+  val onClick: () -> Unit,
+)
+
+/**
+ * 组混排海报行（与手机端同顺序同种类）：猜你喜欢 / 每日30首 / 新歌 / 热门歌单 /
+ * 飙升 / 歌手 / 热歌 / 专辑 / 各类榜单交错排，每张类型不同。没数据的种类不出卡。
+ */
+private fun buildMixedCardsTv(
+  guessTracks: List<com.kitv.music.data.model.Track>,
+  daily30: List<com.kitv.music.data.model.Track>,
+  recommendations: List<com.kitv.music.data.model.SonglistInfo>,
+  hotSingerPic: String?,
+  hasSingers: Boolean,
+  albumCard: Pair<com.kitv.music.source.catalog.AlbumInfo, List<com.kitv.music.data.model.Track>>?,
+  homeSources: Set<com.kitv.music.data.model.SourceID>,
+  boardCovers: Map<String, String>,
+  onOpenDetail: (String, String?, List<com.kitv.music.data.model.Track>) -> Unit,
+  onOpenBoard: (com.kitv.music.data.model.BoardInfo) -> Unit,
+  onOpenSonglist: (com.kitv.music.data.model.SonglistInfo) -> Unit,
+  onOpenSingers: () -> Unit,
+): List<MixedCardTv> {
+  fun boardCard(kind: MixedKind): MixedCardTv? {
+    val def = mixedBoards.firstOrNull { it.kind == kind } ?: return null
+    val board = pickMixedBoard(def, homeSources) ?: return null
+    return MixedCardTv(
+      kind, def.title, def.subtitle,
+      boardCovers["${board.source.key}_${board.bangid}"],
+    ) { onOpenBoard(board) }
+  }
+  val cards = mutableListOf<MixedCardTv>()
+  if (guessTracks.isNotEmpty()) cards += MixedCardTv(
+    MixedKind.GUESS, "猜你喜欢", "为你推荐",
+    guessTracks.firstOrNull { !it.picURL.isNullOrBlank() }?.picURL,
+  ) { onOpenDetail("猜你喜欢", null, guessTracks) }
+  if (daily30.isNotEmpty()) cards += MixedCardTv(
+    MixedKind.DAILY30, "每日30首", "每天更新",
+    daily30.firstOrNull { !it.picURL.isNullOrBlank() }?.picURL,
+  ) { onOpenDetail("每日30首", "每天更新", daily30) }
+  boardCard(MixedKind.NEW)?.let { cards += it }
+  recommendations.firstOrNull()?.let { first ->
+    cards += MixedCardTv(
+      MixedKind.PLAYLIST, "热门歌单", first.name, first.picURL,
+    ) { onOpenSonglist(first) }
+  }
+  boardCard(MixedKind.RISING)?.let { cards += it }
+  if (hasSingers) cards += MixedCardTv(
+    MixedKind.SINGERS, "歌手推荐", "热门歌手", hotSingerPic,
+  ) { onOpenSingers() }
+  boardCard(MixedKind.HOT)?.let { cards += it }
+  albumCard?.let { (album, tracks) ->
+    cards += MixedCardTv(
+      MixedKind.ALBUM, "专辑推荐", album.name, album.picURL,
+    ) { onOpenDetail(album.name, album.singer, tracks) }
+  }
+  for (kind in listOf(
+    MixedKind.NETWORK, MixedKind.CHINESE, MixedKind.WESTERN, MixedKind.GUOFENG,
+    MixedKind.FILM, MixedKind.RAP, MixedKind.DJ, MixedKind.KOREAN,
+    MixedKind.JAPANESE, MixedKind.CLASSIC,
+  )) {
+    boardCard(kind)?.let { cards += it }
+  }
+  return cards
+}
+
+/** 混排海报卡画法（电视）：正方形海报 + 标题 + 副标题，焦点框走 TvFocusable。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TrackCardRow(
-  tracks: List<com.kitv.music.data.model.Track>,
-  keyPrefix: String,
-  restore: com.kitv.music.ui.components.OverlayFocusRestore,
-  onPlay: (Int) -> Unit,
+private fun MixedPosterCardTv(
+  card: MixedCardTv,
   cardWidth: androidx.compose.ui.unit.Dp,
-  onViewAll: (() -> Unit)? = null,
+  modifier: Modifier = Modifier,
 ) {
-  androidx.compose.foundation.lazy.LazyRow(
-    horizontalArrangement = Arrangement.spacedBy(14.dp),
-    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+  val (colorStart, colorEnd) = mixedKindColors(card.kind)
+  val cardBringIntoView = remember { BringIntoViewRequester() }
+  var focused by remember { mutableStateOf(false) }
+  LaunchedEffect(focused) {
+    if (focused) {
+      delay(80)
+      if (focused) runCatching { cardBringIntoView.bringIntoView() }
+    }
+  }
+  Column(
+    modifier = Modifier
+      .width(cardWidth)
+      .bringIntoViewRequester(cardBringIntoView),
   ) {
-    itemsIndexed(tracks.take(12), key = { _, it -> "${keyPrefix}_${it.id}" }) { index, track ->
-      val cardKey = "${keyPrefix}_${track.id}"
-      Box(Modifier.width(cardWidth)) {
-        GridAlbumCard(
-          picURL = track.picURL,
-          title = track.name,
-          subtitle = track.singer,
-          fallbackTint = track.source.tintColor(),
-          modifier = restore.modifierFor(cardKey),
-          onClick = { onPlay(index) },
-          titleMaxLines = 1,
+    TvFocusable(
+      onClick = card.onClick,
+      modifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(1f)
+        .then(modifier)
+        .onFocusChanged { focused = it.hasFocus },
+      shape = RoundedCornerShape(12.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .clip(RoundedCornerShape(12.dp))
+          .background(
+            Brush.linearGradient(listOf(Color(colorStart), Color(colorEnd))),
+          ),
+      ) {
+        if (!card.picURL.isNullOrBlank()) {
+          AsyncImage(
+            model = card.picURL,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(
+                Brush.verticalGradient(
+                  listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f)),
+                ),
+              ),
+          )
+        }
+        Text(
+          card.title,
+          color = Color.White,
+          fontSize = 18.sp,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(10.dp),
         )
       }
     }
-    // 行末尾的“查看全部”卡片（Yang 2026-11-29 定）：和歌曲卡片同宽，点它进完整列表。
-    if (onViewAll != null) {
-      item(key = "${keyPrefix}_viewall") {
-        Box(Modifier.width(cardWidth)) {
-          ViewAllTrackCard(
-            modifier = restore.modifierFor("${keyPrefix}_viewall"),
-            onClick = onViewAll,
-          )
-        }
-      }
-    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+      card.title,
+      color = AppColors.TextPrimary,
+      fontSize = 16.sp,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+      card.subtitle,
+      color = AppColors.TextMuted,
+      fontSize = 13.sp,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
