@@ -31,6 +31,24 @@ enum class VinylColor(val label: String) {
     GOLD("琥珀金"),
 }
 
+/** 手机版外观主题（Yang 2026-12-21 夜视、2026-12-22 深蓝青）。
+ *  QQ_LIGHT 是原来的 QQ 绿浅色；AMBER_NIGHT 整套深棕底+米白字+柔和琥珀金；
+ *  DEEP_BLUE 整套深蓝底 #0F1B2D+青蓝 #25D1DA。电视版用下面 TvThemeStyle。 */
+@Serializable
+enum class MobileThemeStyle(val label: String) {
+    QQ_LIGHT("QQ绿浅色"),
+    AMBER_NIGHT("琥珀金夜视"),
+    DEEP_BLUE("深蓝青"),
+}
+
+/** 电视版外观主题（Yang 2026-12-22：电视手机都要深蓝青）。
+ *  AMBER 是原来的琥珀金整套；DEEP_BLUE 深蓝底+青蓝点缀，咖啡屋底图保留只换强调色。 */
+@Serializable
+enum class TvThemeStyle(val label: String) {
+    AMBER("琥珀金"),
+    DEEP_BLUE("深蓝青"),
+}
+
 /** 缓存自动清理间隔（Yang 2026-12-08 记下、2026-12-09 一起修）。默认一个月。 */
 @Serializable
 enum class CacheAutoClearInterval(val label: String, val days: Int) {
@@ -56,6 +74,10 @@ data class Settings(
     /** 内置音量增益（第四十轮，1.0.10）：+3dB（×1.4125），带防破音软限幅。默认开；
      *  关了就是纯直通、不加增益。硬件直通开着时增益被绕过、不生效。 */
     val gainEnabled: Boolean = true,
+    /** 车载歌词（Yang 2026-12-22）：默认开。开时当前歌词行写进媒体元数据专辑字段，
+     *  奔驰等蓝牙车机第三行一句句显示歌词；关时恢复专辑名。旧 settings.json
+     *  没这个字段时 kotlinx 用默认值 true，没存过设置的用户默认开。 */
+    val carLyricsEnabled: Boolean = true,
     val showLyricTranslation: Boolean = true,
     val lyricSize: LyricSize = LyricSize.LARGE,
     val vinylColor: VinylColor = VinylColor.GREEN,
@@ -88,6 +110,10 @@ data class Settings(
     val redownloadOnQualityChange: Boolean = true,
     /** Sources that feed the discover (home) page. Spec docs/discover-page-spec-android-tv.md §2:
      *  fixed 4 in order kw → wy → kg → tx, default all enabled. */
+    /** 手机版外观主题，设置里切换、记住重启不丢。默认 QQ 绿浅色（原来的样子）。 */
+    val mobileTheme: MobileThemeStyle = MobileThemeStyle.QQ_LIGHT,
+    /** 电视版外观主题，设置里切换、记住重启不丢。默认琥珀金（原来的样子）。 */
+    val tvTheme: TvThemeStyle = TvThemeStyle.AMBER,
     val homeSources: Set<com.kitv.music.data.model.SourceID> = setOf(
         com.kitv.music.data.model.SourceID.KW,
         com.kitv.music.data.model.SourceID.WY,
@@ -104,7 +130,15 @@ class SettingsStore(context: Context) {
         Settings(),
     )
 
-    private val _settings = MutableStateFlow(Settings())
+    // 首帧就必须是存的主题（Yang 2026-12-22 主题闪烁：首页先琥珀金再跳深蓝青）。
+    // 根子：这里原来先给默认值 Settings()（电视琥珀金/手机 QQ绿），loadAll 异步
+    // 读盘回来才换成存的值；MainActivity 虽然同步瞄了 settings.json 定首帧
+    // palette，但 setContent 里 LaunchedEffect(settings) 拿到的第一份还是默认
+    // 值，立刻把 palette 顶回琥珀金，loadAll 完成才跳回深蓝青——就是那一闪。
+    // 修法：构造时同步读盘（settings.json 很小，JsonStore.load 本来就是同步的），
+    // StateFlow 第一份就是存的设置，首帧、系统栏、LaunchedEffect 全是同一套色。
+    // loadAll 照常跑（默认值迁移），主题字段不变、不会再跳。
+    private val _settings = MutableStateFlow(store.load())
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
     suspend fun loadAll() {

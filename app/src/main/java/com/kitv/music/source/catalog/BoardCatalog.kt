@@ -31,7 +31,7 @@ internal suspend fun fillKuwoCovers(http: CatalogHttp, tracks: List<Track>): Lis
     tracks.map { t ->
         async {
             if (t.picURL != null) return@async t
-            val url = "http://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=500&size=500&rid=${t.songmid}"
+            val url = "http://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=800&size=800&rid=${t.songmid}"
             val pic = runCatching { http.getText(url).trim() }.getOrNull()
             if (pic != null && pic.startsWith("http")) t.copy(picURL = pic) else t
         }

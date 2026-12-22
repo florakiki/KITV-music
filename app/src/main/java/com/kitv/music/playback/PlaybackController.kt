@@ -58,7 +58,13 @@ data class PlaybackState(
     val error: String? = null,
     val repeatMode: RepeatMode = RepeatMode.ALL,
     val shuffle: Boolean = false,
+    /** MV 持续模式（Yang 2026-12-21：点了 MV 就一直播 MV，不要跳出来）。
+     *  isMv=true 表示在 MV 页；自动/手动下一首、队列点歌都留在 MV 页，
+     *  只有按返回退出才回音频播放页。 */
     val isMv: Boolean = false,
+    /** MV 页里当前这首是不是真视频；false = 这首没 MV（或正在找），
+     *  在 MV 页内用封面海报+歌词占位播音频，不跳出 MV 页。 */
+    val mvVideo: Boolean = false,
 ) {
     val currentTrack: Track? get() = queue.getOrNull(index)
 }
@@ -146,6 +152,35 @@ class PlaybackController(
      * Returns a uri string (`file://...`, `content://...`) or null if the track isn't local.
      */
     var localUrlResolver: ((Track) -> String?)? = null
+
+    /** MV 地址解析（AppContainer 接 MvResolver）；MV 持续模式切歌时用，拿不到回 null 走海报占位。 */
+    var mvUrlResolver: (suspend (Track) -> String?)? = null
+    /** 车载真封面取图（AppContainer 接 PosterResolver 兜底链）；拿不到退 logo。 */
+    var posterUrlResolver: (suspend (Track) -> String?)? = null
+
+    /** 车载歌词开关（Yang 2026-12-22 定默认开）：开时当前歌词行写进媒体元数据
+     *  专辑字段，蓝牙车机第三行一句句显示；关时恢复专辑名。设置流喂进来，
+     *  切换立刻刷新当前元数据。 */
+    @Volatile var carLyricsEnabled: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            refreshCarMetadata(force = true)
+        }
+
+    /** 当前装进远程播放器的媒体地址/歌/容器提示：换歌词行时用同 URL
+     *  replaceMediaItem 只换元数据（media3 保证同 URL 不中断播放）。 */
+    private var currentMediaUri: String? = null
+    private var currentMediaTrackId: String? = null
+    private var currentMediaMime: String? = null
+    /** 已塞进元数据的封面字节（512 内 JPEG）及所属歌；切歌换封面。 */
+    private var artworkBytes: ByteArray? = null
+    private var artworkTrackId: String? = null
+    private var artworkJob: Job? = null
+    /** 上次发给播放器的元数据指纹（歌|专辑行|封面），没变不重复发，防刷蓝牙。 */
+    private var lastCarMetadataKey: String? = null
+    /** MV 切歌代次：连点下一首/队列点歌时只认最后一次，旧的解析结果丢弃，防串歌。 */
+    private var mvTransitionGen: Int = 0
 
     /**
      * Measured audio spec for the currently-playing URL (FLAC/MP3 codec params from the
@@ -322,6 +357,8 @@ class PlaybackController(
             // Pause: drop the audio level immediately so the waveform settles instead
             // of holding whatever amplitude the last decoded chunk reported.
             if (!isPlaying) _audioLevel.value = 0f
+            // 暂停时车机歌词行停在当前句（位置已定，刷新一次对齐）。
+            refreshCarMetadata()
         }
 
         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -349,7 +386,17 @@ class PlaybackController(
                 )
             }
             if (playbackState == Player.STATE_ENDED) {
-                if (_state.value.isMv) exitMv() else handleEnded()
+                // MV 持续模式：播完自动下一首、仍留在 MV 页（下一首没 MV 就海报占位播音频），
+                // 绝不自动弹回播放页。单曲循环就重播当前 MV/占位音频。
+                if (_state.value.isMv) {
+                    if (_state.value.repeatMode == RepeatMode.ONE) {
+                        player?.seekTo(0); player?.play()
+                    } else {
+                        mvAdvance(auto = true)
+                    }
+                } else {
+                    handleEnded()
+                }
             }
             if (playbackState == Player.STATE_READY) {
                 // A track actually started — clear the consecutive-failure streak.
@@ -362,8 +409,8 @@ class PlaybackController(
                 // Real failures still surface via error / failAndAdvance (a failed track
                 // never reaches READY, so its warning is untouched here).
                 _state.value = _state.value.copy(durationMs = (player?.duration ?: 0L).coerceAtLeast(0), warning = null)
-                if (!_state.value.isMv) {
-                    // 退出 MV 回音频：跳回进 MV 前的进度，别从头播。
+                if (!_state.value.mvVideo) {
+                    // 退出 MV 回音频 / MV 出错转海报占位：跳回原进度，别从头播。
                     if (pendingSeekTrackId != null &&
                         pendingSeekTrackId == _state.value.currentTrack?.id
                     ) {
@@ -384,10 +431,19 @@ class PlaybackController(
         override fun onPlayerError(error: PlaybackException) {
             // MV 播失败：退出 MV 回音频并提示，绝不能走下面音频的降级/换源/跳歌
             // （以前没这道隔离，MV 一报错就会去换源重播音频、界面还卡在黑屏视频页）。
-            if (_state.value.isMv) {
+            if (_state.value.isMv && _state.value.mvVideo) {
+                // MV 持续模式：视频播失败也不跳出 MV 页，转海报占位播这首的音频（接上进度）。
                 android.util.Log.w("PlaybackController", "MV play error: ${error.errorCodeName}", error)
-                android.widget.Toast.makeText(appContext, "MV 播放失败", android.widget.Toast.LENGTH_SHORT).show()
-                exitMv()
+                android.widget.Toast.makeText(appContext, "MV 播放失败，海报占位继续播", android.widget.Toast.LENGTH_SHORT).show()
+                val pos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
+                val idx = _state.value.index
+                val trackId = _state.value.currentTrack?.id
+                _state.value = _state.value.copy(mvVideo = false)
+                playAt(idx)
+                if (pos > 0 && trackId != null) {
+                    pendingSeekMs = pos
+                    pendingSeekTrackId = trackId
+                }
                 return
             }
             // Format/codec rejections are the "encrypted .mgg" / "actually MP3 not FLAC" case
@@ -551,7 +607,8 @@ class PlaybackController(
             _state.value = _state.value.copy(positionMs = 0)
         }
         val effectivePreferred = qualityCap ?: preferredQuality
-        _state.value = _state.value.copy(index = index, resolving = true, error = null, warning = null, isMv = false)
+        // MV 持续模式下播音频（海报占位/换源/失败跳歌）不退出 MV 页；退出只走 exitMv()。
+        _state.value = _state.value.copy(index = index, resolving = true, error = null, warning = null, mvVideo = false)
         // Switch lyrics immediately with the metadata — lyrics depend only on the track, not the
         // resolved play URL, so don't make them wait for (or hinge on) a successful audio resolve.
         // Guarded to fresh attempts so a quality-cascade retry of the same track doesn't refetch.
@@ -684,17 +741,13 @@ class PlaybackController(
             // 质量换源时换来的地址自带一句“当前源无法获取播放地址，已自动换源”，
             // 在这里是错的（原源给了地址，只是音质低）——静默换源，不显示。
             val playWarning = if (switchedQuality) null else chosen.warning
-            val item = MediaItem.Builder()
-                .setUri(chosen.url)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(track.name)
-                        .setArtist(track.singer)
-                        .setAlbumTitle(track.albumName)
-                        .apply { track.picURL?.let { setArtworkUri(android.net.Uri.parse(it)) } }
-                        .build(),
-                )
-                .build()
+            currentMediaUri = chosen.url
+            currentMediaTrackId = track.id
+            currentMediaMime = null
+            if (artworkTrackId != track.id) { artworkBytes = null; artworkTrackId = null }
+            lastCarMetadataKey = carMetadataKey(track, carAlbumText(track, 0L))
+            val item = buildCarMediaItem(track, chosen.url, null, 0L)
+            loadArtwork(track)
             // Remember the tier so onPlayerError can re-cascade from one tier below if
             // ExoPlayer rejects the file format.
             lastAttemptedQuality = chosen.quality
@@ -1066,7 +1119,7 @@ class PlaybackController(
     }
 
     fun next() {
-        runCatching { nextInternal() }
+        runCatching { if (_state.value.isMv) mvAdvance(auto = false) else nextInternal() }
             .onFailure { _state.value = _state.value.copy(error = "切换失败：${it.message}") }
     }
 
@@ -1083,7 +1136,7 @@ class PlaybackController(
     }
 
     fun prev() {
-        runCatching { prevInternal() }
+        runCatching { if (_state.value.isMv) mvBack() else prevInternal() }
             .onFailure { _state.value = _state.value.copy(error = "切换失败：${it.message}") }
     }
 
@@ -1104,6 +1157,8 @@ class PlaybackController(
         player?.seekTo(target)
         // 立刻同步界面位置，暂停拉进度松手就落到新位置，不等播放才刷新。
         _state.value = _state.value.copy(positionMs = target)
+        // 拖进度后车机歌词行立刻对上新位置那一句。
+        refreshCarMetadata(positionOverrideMs = target)
     }
 
     /**
@@ -1114,7 +1169,7 @@ class PlaybackController(
         preferredQuality = quality
         val s = _state.value
         val track = s.currentTrack ?: return
-        if (s.isMv) return
+        if (s.mvVideo) return
         val pos = (player?.currentPosition ?: s.positionMs).coerceAtLeast(0)
         val wasPlaying = s.isPlaying
         // 预载的可能是旧音质地址，清掉免得重取时又拿回旧的。
@@ -1141,22 +1196,69 @@ class PlaybackController(
         playbackDeathsByTrack.clear()
         _state.value = PlaybackState()
         _lyrics.value = emptyList()
+        currentMediaUri = null; currentMediaTrackId = null; currentMediaMime = null
+        artworkBytes = null; artworkTrackId = null; artworkJob?.cancel()
+        lastCarMetadataKey = null
     }
 
     // MARK: - MV
 
-    /** Play an MV video url on the same player (UI attaches a PlayerView for output). */
+    /** Play an MV video url on the same player (UI attaches a PlayerView for output).
+     *  进入 MV 持续模式：之后切歌都留在 MV 页，只有 exitMv()（按返回）才回音频页。 */
     fun playMvUrl(url: String) {
         resolveJob?.cancel()
-        // 记下音频进度，退出 MV 时恢复（以前退出就从头播整首歌）。
+        mvTransitionGen++
+        // 记下音频进度（旧行为保留记录；退出时按当前进度接音频，见 exitMv）。
         mvResumePositionMs = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
         mvResumeTrackId = _state.value.currentTrack?.id
-        _state.value = _state.value.copy(isMv = true, resolving = false, error = null)
+        _state.value = _state.value.copy(isMv = true, mvVideo = true, resolving = false, error = null)
+        playMvVideoUrl(url)
+    }
+
+    /**
+     * 点 MV 进持续模式：立刻进 MV 页（海报占位、音频先不断），后台找 MV；
+     * 找到切视频并接上当前进度，找不到就在 MV 页海报占位继续播音频，不跳出来。
+     */
+    fun enterMv() {
+        val st = _state.value
+        val track = st.currentTrack ?: return
+        if (st.isMv) return
+        val gen = ++mvTransitionGen
+        mvResumePositionMs = (player?.currentPosition ?: st.positionMs).coerceAtLeast(0)
+        mvResumeTrackId = track.id
+        _state.value = st.copy(isMv = true, mvVideo = false, resolving = true, error = null)
+        val resolver = mvUrlResolver
+        if (resolver == null) {
+            _state.value = _state.value.copy(resolving = false)
+            return
+        }
+        scope.launch {
+            val url = withTimeoutOrNull(25_000L) {
+                runCatching { resolver(track) }.getOrNull()
+            }
+            if (gen != mvTransitionGen || !_state.value.isMv ||
+                _state.value.currentTrack?.id != track.id
+            ) return@launch
+            if (url != null) {
+                val pos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
+                _state.value = _state.value.copy(mvVideo = true, resolving = false)
+                playMvVideoUrl(url, pos)
+            } else {
+                _state.value = _state.value.copy(resolving = false)
+                android.widget.Toast.makeText(
+                    appContext, "这首暂无 MV，海报占位播放", android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun playMvVideoUrl(url: String, startMs: Long = 0L) {
         scope.launch {
             val remote = awaitPlayer() ?: run {
-                if (_state.value.isMv) {
-                    android.widget.Toast.makeText(appContext, "MV 播放失败", android.widget.Toast.LENGTH_SHORT).show()
-                    exitMv()
+                if (_state.value.isMv && _state.value.mvVideo) {
+                    android.widget.Toast.makeText(appContext, "MV 播放失败，海报占位继续播", android.widget.Toast.LENGTH_SHORT).show()
+                    _state.value = _state.value.copy(mvVideo = false)
+                    playAt(_state.value.index)
                 }
                 return@launch
             }
@@ -1170,31 +1272,122 @@ class PlaybackController(
                 else -> null
             }
             val track = _state.value.currentTrack
-            remote.setMediaItem(
-                MediaItem.Builder()
-                    .setUri(url)
-                    .apply { mime?.let { setMimeType(it) } }
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(track?.name)
-                            .setArtist(track?.singer)
-                            .build(),
-                    )
-                    .build(),
-            )
+            if (track != null) {
+                currentMediaUri = url
+                currentMediaTrackId = track.id
+                currentMediaMime = mime
+                if (artworkTrackId != track.id) { artworkBytes = null; artworkTrackId = null }
+                lastCarMetadataKey = carMetadataKey(track, carAlbumText(track, startMs))
+                remote.setMediaItem(buildCarMediaItem(track, url, mime, startMs))
+                loadArtwork(track)
+            } else {
+                remote.setMediaItem(MediaItem.Builder().setUri(url).apply { mime?.let { setMimeType(it) } }.build())
+            }
             remote.prepare()
+            if (startMs > 0) remote.seekTo(startMs)
             remote.playWhenReady = true
         }
     }
 
-    /** Exit MV and resume the current audio track at the position it left off. */
+    /**
+     * MV 持续模式切到某一首：先把 MV 页切到这首的海报占位（标题/封面/歌词立刻换），
+     * 后台找这首的 MV；找到就播视频，找不到就在 MV 页内海报+歌词占位播音频。
+     * 怎么切都不跳出 MV 页。连点时只认最后一次（代次守卫）。
+     */
+    fun playMvAt(index: Int) {
+        val track = _state.value.queue.getOrNull(index) ?: return
+        val gen = ++mvTransitionGen
+        resolveJob?.cancel()
+        runCatching { player?.stop() }
+        _state.value = _state.value.copy(
+            index = index, isMv = true, mvVideo = false,
+            resolving = true, error = null, warning = null,
+            positionMs = 0, durationMs = 0, isPlaying = false,
+        )
+        loadLyrics(track)
+        val resolver = mvUrlResolver
+        if (resolver == null) {
+            playAt(index)
+            return
+        }
+        scope.launch {
+            val url = withTimeoutOrNull(25_000L) {
+                runCatching { resolver(track) }.getOrNull()
+            }
+            // 期间用户又切歌/退出了 MV：这次结果作废，别串到新歌上。
+            if (gen != mvTransitionGen || !_state.value.isMv ||
+                _state.value.currentTrack?.id != track.id
+            ) return@launch
+            if (url != null) {
+                _state.value = _state.value.copy(mvVideo = true, resolving = false)
+                playMvVideoUrl(url)
+            } else {
+                android.widget.Toast.makeText(
+                    appContext, "这首暂无 MV，海报占位播放", android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                playAt(index)
+            }
+        }
+    }
+
+    /** MV 模式下一首（自动播完 / 手动下一首 / 车机键都走这里）：规则同音频 next
+     *  （随机、列表循环；顺序播到最后一首且不循环时停在当前 MV 页不跳出）。 */
+    private fun mvAdvance(auto: Boolean) {
+        val s = _state.value
+        if (s.queue.isEmpty()) return
+        val nextIdx = when {
+            s.shuffle -> if (s.queue.size <= 1) s.index else randomOther(s.index, s.queue.size)
+            s.index + 1 < s.queue.size -> s.index + 1
+            s.repeatMode != RepeatMode.OFF -> 0
+            else -> {
+                // 最后一首、顺序播放：停在 MV 页（暂停），不自动弹回播放页。
+                runCatching { player?.pause() }
+                _state.value = _state.value.copy(isPlaying = false)
+                return
+            }
+        }
+        playMvAt(nextIdx)
+    }
+
+    /** MV 模式上一首：播过 3 秒先回开头（同音频 prev），否则切上一首继续 MV。 */
+    private fun mvBack() {
+        val s = _state.value
+        if (s.queue.isEmpty()) return
+        if ((player?.currentPosition ?: 0L) > 3000) { player?.seekTo(0); return }
+        val prevIdx = when {
+            s.shuffle -> if (s.queue.size <= 1) s.index else randomOther(s.index, s.queue.size)
+            s.index - 1 >= 0 -> s.index - 1
+            else -> s.queue.size - 1
+        }
+        playMvAt(prevIdx)
+    }
+
+    /** 快进/快退（MV 控制栏 ±15 秒，音频页也可复用）：不超出头尾。 */
+    fun seekBy(deltaMs: Long) {
+        val duration = (player?.duration ?: _state.value.durationMs).coerceAtLeast(0)
+        val pos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
+        val target = (pos + deltaMs).let { if (duration > 0) it.coerceIn(0, duration) else it.coerceAtLeast(0) }
+        seekTo(target)
+    }
+
+    /**
+     * 退出 MV 回音频播放页（只有按返回/退出才走这里）。
+     * 海报占位播音频时本来就是音频，直接退模式、播放不断；
+     * 播视频时切回这首的音频并接上当前进度，不从头播。
+     */
     fun exitMv() {
         if (!_state.value.isMv) return
-        _state.value = _state.value.copy(isMv = false)
-        playAt(_state.value.index)
-        if (mvResumeTrackId != null && mvResumeTrackId == _state.value.currentTrack?.id) {
-            pendingSeekMs = mvResumePositionMs
-            pendingSeekTrackId = mvResumeTrackId
+        mvTransitionGen++
+        val wasVideo = _state.value.mvVideo
+        val pos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
+        val trackId = _state.value.currentTrack?.id
+        _state.value = _state.value.copy(isMv = false, mvVideo = false)
+        if (wasVideo) {
+            playAt(_state.value.index)
+            if (pos > 0 && trackId != null) {
+                pendingSeekMs = pos
+                pendingSeekTrackId = trackId
+            }
         }
         mvResumePositionMs = 0
         mvResumeTrackId = null
@@ -1213,7 +1406,11 @@ class PlaybackController(
         _lyrics.value = emptyList()
         scope.launch {
             val lines = runCatching { lyricsFetcher.fetch(track) }.getOrDefault(emptyList())
-            if (_state.value.currentTrack?.id == track.id) _lyrics.value = lines
+            if (_state.value.currentTrack?.id == track.id) {
+                _lyrics.value = lines
+                // 歌词刚到：车机第三行从专辑名换成当前句。
+                refreshCarMetadata(force = true)
+            }
         }
     }
 
@@ -1239,9 +1436,141 @@ class PlaybackController(
                         durationMs = (remote?.duration ?: 0L).coerceAtLeast(0),
                     )
                 }
+                // 车载歌词：每秒查一次当前句，只在换句时才发元数据（指纹去重），
+                // 不每秒刷蓝牙。暂停时位置不变、指纹不变，也不会重复发。
+                refreshCarMetadata()
                 delay(1000)
             }
         }
+    }
+
+    // MARK: - 车载歌词 + 真封面（Yang 2026-12-22）
+
+    /** 专辑字段该写什么：车载歌词开且有当前句就写歌词行；没歌词/前奏/间奏
+     *  （当前句为空）/关开关，写专辑名，专辑名没有就写歌手。 */
+    private fun carAlbumText(track: Track, positionMs: Long): String {
+        val album = track.albumName?.trim()?.takeIf { it.isNotEmpty() && it != "未知专辑" && it != "未知" }
+        if (!carLyricsEnabled) return album ?: track.singer
+        val lines = _lyrics.value
+        if (lines.isEmpty() || _state.value.currentTrack?.id != track.id) return album ?: track.singer
+        val idx = LyricParser.activeIndex(positionMs / 1000.0, lines)
+        val text = lines.getOrNull(idx)?.takeIf { it.time >= 0 }?.text?.trim()
+        return text?.takeIf { it.isNotEmpty() } ?: (album ?: track.singer)
+    }
+
+    private fun carMetadataKey(track: Track, albumText: String): String =
+        "${track.id}|$albumText|${if (artworkTrackId == track.id) artworkBytes?.size ?: 0 else 0}"
+
+    private fun buildCarMediaItem(track: Track, uri: String, mime: String?, positionMs: Long): MediaItem =
+        MediaItem.Builder()
+            .setUri(uri)
+            .setMediaId(track.id)
+            .apply { mime?.let { setMimeType(it) } }
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.name)
+                    .setArtist(track.singer)
+                    .setAlbumTitle(carAlbumText(track, positionMs))
+                    .apply {
+                        track.picURL?.takeIf { it.isNotBlank() }?.let { setArtworkUri(android.net.Uri.parse(it)) }
+                        // 真封面字节：蓝牙 AVRCP 只认 artworkData，光给 Uri 车机显示通用图标。
+                        if (artworkTrackId == track.id) {
+                            artworkBytes?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+                        }
+                    }
+                    .build(),
+            )
+            .build()
+
+    /** 换句/切封面/切开关时刷新元数据：同 URL replaceMediaItem 只换元数据，
+     *  media3 明确同 URL 替换不中断播放、进度不变。通知栏/锁屏标题歌手封面
+     *  照常，专辑行在部分机型会显示当前歌词句（开关可关）。 */
+    private fun refreshCarMetadata(force: Boolean = false, positionOverrideMs: Long? = null) {
+        val remote = player ?: return
+        val track = _state.value.currentTrack ?: return
+        val uri = currentMediaUri ?: return
+        if (currentMediaTrackId != track.id) return
+        if (runCatching { remote.mediaItemCount }.getOrDefault(0) == 0) return
+        val pos = positionOverrideMs ?: runCatching { remote.currentPosition }.getOrDefault(_state.value.positionMs)
+        val albumText = carAlbumText(track, pos.coerceAtLeast(0))
+        val key = carMetadataKey(track, albumText)
+        if (!force && key == lastCarMetadataKey) return
+        lastCarMetadataKey = key
+        runCatching {
+            val index = remote.currentMediaItemIndex.coerceAtLeast(0)
+            remote.replaceMediaItem(index, buildCarMediaItem(track, uri, currentMediaMime, pos.coerceAtLeast(0)))
+        }.onFailure { android.util.Log.w("PlaybackController", "car metadata refresh failed", it) }
+    }
+
+    /** 取真封面：兜底链找图 → 下载 → 压到 512 内 JPEG（蓝牙传图别太大）→
+     *  塞进元数据刷新。找不到退 K logo。切歌旧任务取消、结果按歌 id 守卫。 */
+    private fun loadArtwork(track: Track) {
+        if (artworkTrackId == track.id && artworkBytes != null) return
+        artworkJob?.cancel()
+        artworkJob = scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val url = posterUrlResolver?.invoke(track)
+                        ?: track.picURL?.takeIf { it.isNotBlank() }
+                    val bmp = url?.let { downloadBitmap(it) }
+                        ?: android.graphics.BitmapFactory.decodeResource(
+                            appContext.resources, com.kitv.music.R.drawable.logo_k_note,
+                        )
+                    bmp?.let { compressArtwork(it) }
+                }.getOrNull()
+            }
+            if (bytes != null && _state.value.currentTrack?.id == track.id &&
+                currentMediaTrackId == track.id
+            ) {
+                artworkBytes = bytes
+                artworkTrackId = track.id
+                refreshCarMetadata(force = true)
+            }
+        }
+    }
+
+    private fun downloadBitmap(url: String): android.graphics.Bitmap? {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 8000; readTimeout = 8000
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val raw = conn.inputStream.use { it.readBytes() }
+            if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) return null
+            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun compressArtwork(src: android.graphics.Bitmap): ByteArray? {
+        var bmp = src
+        val maxSide = maxOf(bmp.width, bmp.height)
+        if (maxSide > 512) {
+            val scale = 512f / maxSide
+            bmp = android.graphics.Bitmap.createScaledBitmap(
+                bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1), true,
+            )
+        }
+        // 透明图（logo）垫深底再压 JPEG，免得车机上变黑块看不清。
+        if (bmp.hasAlpha()) {
+            val flat = android.graphics.Bitmap.createBitmap(bmp.width, bmp.height, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(flat)
+            canvas.drawColor(android.graphics.Color.rgb(15, 27, 45))
+            canvas.drawBitmap(bmp, 0f, 0f, null)
+            bmp = flat
+        }
+        var quality = 82
+        var out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+        while (out.size() > 180 * 1024 && quality > 40) {
+            quality -= 14
+            out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     fun release() {

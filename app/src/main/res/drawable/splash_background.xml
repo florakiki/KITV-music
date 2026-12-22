@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- KITV音乐启动图：极光带那张（Yang 2026-11-26 挑中第 2 张），转成 1920x1080 PNG
-     （原图是 2240x1120，按比例缩到 1920x960、上下各补 60px #F4F6F4，不拉伸不变形），
-     居中原尺寸放在浅白底 #F4F6F4 上；1080p 电视上正好满屏。 -->
+<!-- 静态启动底：深色兜底防白闪；真正的激光线条启动图在 MainActivity 第一帧
+     按存的主题显示（电视横图/手机竖图同名资源，mobile flavor 覆盖）。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/bg_deep" />
-    <item android:gravity="center">
-        <bitmap
-            android:src="@drawable/splash_aurora"
-            android:gravity="center" />
-    </item>
 </layer-list>

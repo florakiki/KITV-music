@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,7 +96,12 @@ import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.components.Artwork
 import com.kitv.music.ui.components.TvFocusable
 import com.kitv.music.ui.components.TvPill
+import com.kitv.music.ui.mobile.rememberPosterUrl
 import com.kitv.music.ui.theme.AppColors
+import com.kitv.music.ui.theme.AppPalette
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.kitv.music.ui.components.BlurTransformation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -112,7 +120,7 @@ private val PlayerBg = Color(0xFF101210)
 private val PlayerText = Color(0xFFF2F5F2)
 private val PlayerTextSecondary = Color(0xFFB9C0BB)
 private val PlayerTextMuted = Color(0xFF8F978F)
-private val PlayerLyricActive = AppColors.BrandPrimary
+private val PlayerLyricActive: Color get() = AppColors.WaveformAmber
 private val PlayerTrack = Color.White.copy(alpha = 0.22f)
 
 /** 播放页配色：只有深色这一套（咖啡屋黑胶机）。白底海报 / 方封面已删
@@ -135,7 +143,8 @@ private class PlayerColors(
   val accent: Color,
 )
 
-private val DarkPlayerColors = PlayerColors(
+// getter：每次读按当前 palette 取强调色，设置里切琥珀金/深蓝青立刻跟随（顶层 val 只求值一次会冻住）。
+private val DarkPlayerColors: PlayerColors get() = PlayerColors(
   bg = PlayerBg,
   text = PlayerText,
   textSecondary = PlayerTextSecondary,
@@ -168,8 +177,16 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   var showMvQueue by remember { mutableStateOf(false) }
   val playFocus = remember { FocusRequester() }
   val progressFocus = remember { FocusRequester() }
+  val mvPlayFocus = remember { FocusRequester() }
+  val mvProgressFocus = remember { FocusRequester() }
 
   val track = state.currentTrack
+  // 深蓝青主题（Yang 2026-12-22）：播放页改海报风（深蓝底+右边圆角海报卡光晕，
+  // 跟手机版 C 版一致），琥珀金主题咖啡屋黑胶机原样不动。palette 是 Compose
+  // state，设置里切主题这里立刻重组跟随。海报走已有兜底链+800 大图
+  // （rememberPosterUrl），切歌按 id 重新解析换海报；琥珀金不解析、不多发搜索。
+  val deepBlue = AppColors.palette == AppPalette.DEEP_BLUE
+  val posterUrl = rememberPosterUrl(if (deepBlue) track else null, large = true)
 
   var showEqDialog by remember { mutableStateOf(false) }
   var showPicker by remember { mutableStateOf(false) }
@@ -187,7 +204,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   // 转速（45 秒一圈）沿用现有的，不动。
   val turntableSize = screenHeight * 0.58f
 
-  val wantsFocus = !state.isMv && !showMvQueue && !showEqDialog && !showPicker && !showQualityDialog
+  val overlayOpen = showMvQueue || showEqDialog || showPicker || showQualityDialog
+  val wantsFocus = !state.isMv && !overlayOpen
+  val mvWantsFocus = state.isMv && !showMvQueue
+  val latestIsMv by rememberUpdatedState(state.isMv)
   LaunchedEffect(wantsFocus) {
     if (wantsFocus) tryRequestFocus(playFocus)
   }
@@ -203,7 +223,18 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   // 就把手动隐藏顶掉（autoHide 关着时旧逻辑会无条件把 controlsVisible 顶回 true）。
   var manualHidden by remember { mutableStateOf(false) }
   var idleTick by remember { mutableStateOf(0) }
-  val autoHideActive = settings.autoHidePlayerControls && wantsFocus
+  val autoHideActive = settings.autoHidePlayerControls && !overlayOpen
+  // 进 MV 先把控制栏亮出来（音频页空闲藏着的状态别带进 MV，看不见按钮以为没有）。
+  LaunchedEffect(state.isMv) {
+    if (state.isMv) {
+      controlsVisible = true
+      manualHidden = false
+      idleTick++
+    }
+  }
+  LaunchedEffect(mvWantsFocus, controlsVisible) {
+    if (mvWantsFocus && controlsVisible) tryRequestFocus(mvPlayFocus)
+  }
   LaunchedEffect(autoHideActive, controlsVisible, idleTick) {
     if (!autoHideActive) {
       if (!manualHidden) controlsVisible = true
@@ -216,7 +247,6 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   }
   androidx.compose.runtime.DisposableEffect(autoHideActive || manualHidden) {
     val events = appContainer.events
-    // 唤出控件那一次按键的后续（长按重复 + 抬起）也吞掉，否则抬起时焦点已在播放键上会触发暂停。
     var wakeKey: Int? = null
     val interceptor: (android.view.KeyEvent) -> Boolean = interceptor@{ e ->
       idleTick++
@@ -229,11 +259,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         wakeKey = e.keyCode
         controlsVisible = true
         manualHidden = false
-        scope.launch { tryRequestFocus(playFocus) }
+        scope.launch { tryRequestFocus(if (latestIsMv) mvPlayFocus else playFocus) }
       }
       true
     }
-    // 手动隐藏后也要装拦截器，否则方向键/确认键唤不回来（旧逻辑只在自动隐藏开着时装）。
     if (autoHideActive || manualHidden) events.keyInterceptor = interceptor
     onDispose { if (events.keyInterceptor === interceptor) events.keyInterceptor = null }
   }
@@ -251,26 +280,168 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   }
 
   if (state.isMv) {
-    Box(modifier = modifier.fillMaxSize().background(AppColors.BgDeep)) {
-      AndroidView(
-        factory = { ctx ->
-          // 播放器在 :playback 进程，PlayerView 绑的是远程 MediaController。
-          // 默认 SurfaceView 在这台电视上走硬件 overlay，截屏全黑且首帧遮罩
-          // 可能不撤；layout 里 surface_type=texture_view 让画面进正常合成层，
-          // 遮罩透明兜底（Media3 1.10 没有代码设 surface_type 的公开方法）。
-          android.view.LayoutInflater.from(ctx)
-            .inflate(R.layout.player_view_texture, null, false) as PlayerView
-        },
-        update = { view -> view.player = remotePlayer },
-        modifier = Modifier.fillMaxSize(),
-      )
+    // MV 持续模式（Yang 2026-12-21）：点了 MV 就一直播 MV，自动/手动切歌、队列点歌
+    // 都留在这一页；没 MV 的歌海报+歌词占位播音频；只有按返回/退出MV 才回音频页。
+    // 底部控制栏和播放页一样齐全：进度条可拉、快退/上一首/播放暂停/下一首/快进/队列，
+    // 长按左右键拉进度同播放页规则，空闲自动隐藏、方向键确认键唤回。
+    val colors = DarkPlayerColors
+    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+      if (state.mvVideo) {
+        AndroidView(
+          factory = { ctx ->
+            // 播放器在 :playback 进程，PlayerView 绑的是远程 MediaController。
+            // 默认 SurfaceView 在这台电视上走硬件 overlay，截屏全黑且首帧遮罩
+            // 可能不撤；layout 里 surface_type=texture_view 让画面进正常合成层，
+            // 遮罩透明兜底（Media3 1.10 没有代码设 surface_type 的公开方法）。
+            android.view.LayoutInflater.from(ctx)
+              .inflate(R.layout.player_view_texture, null, false) as PlayerView
+          },
+          update = { view -> view.player = remotePlayer },
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else {
+        // 海报占位：每首歌的封面全屏铺满、压暗加罩，当前歌词居中。深蓝青罩色
+        // 深蓝、海报走兜底链+800 大图，没海报退深蓝渐变+K logo；琥珀金深棕罩原样。
+        if (deepBlue && posterUrl.isNullOrEmpty()) {
+          Box(
+            modifier = Modifier.fillMaxSize().background(
+              Brush.verticalGradient(
+                listOf(Color(0xFF12233A), Color(0xFF0F1B2D), Color(0xFF0A1420)),
+              ),
+            ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Image(
+              painter = painterResource(R.drawable.logo_k_note),
+              contentDescription = null,
+              modifier = Modifier.size(120.dp).alpha(0.85f),
+            )
+          }
+        } else {
+          Artwork(
+            url = if (deepBlue) posterUrl else track?.picURL,
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(0.dp),
+          )
+        }
+        val mvShade = if (deepBlue) Color(0xFF0F1B2D) else Color(0xFF1B130C)
+        Box(
+          modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+              0f to mvShade.copy(alpha = 0.55f),
+              0.5f to mvShade.copy(alpha = 0.45f),
+              1f to mvShade.copy(alpha = 0.82f),
+            ),
+          ),
+        )
+        Column(
+          modifier = Modifier.align(Alignment.Center).padding(horizontal = 96.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          if (state.resolving) {
+            Text("正在获取 MV…", color = colors.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+          }
+          val activeIdx = if (lyrics.isEmpty()) -1
+            else LyricParser.activeIndex(state.positionMs / 1000.0, lyrics)
+          if (activeIdx >= 0) {
+            Text(
+              lyrics[activeIdx].text,
+              color = colors.text,
+              fontSize = 34.sp,
+              lineHeight = 44.sp,
+              fontWeight = FontWeight.Bold,
+              textAlign = TextAlign.Center,
+            )
+            lyrics.getOrNull(activeIdx + 1)?.let { nextLine ->
+              Spacer(Modifier.height(10.dp))
+              Text(
+                nextLine.text,
+                color = colors.textSecondary.copy(alpha = 0.75f),
+                fontSize = 19.sp,
+                textAlign = TextAlign.Center,
+              )
+            }
+          } else if (!state.resolving) {
+            Text("暂无歌词", color = colors.textSecondary, fontSize = 18.sp)
+          }
+        }
+      }
+
+      AnimatedVisibility(visible = controlsVisible, modifier = Modifier.align(Alignment.BottomCenter)) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(
+              Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+              ),
+            )
+            .padding(horizontal = 48.dp)
+            .padding(top = 36.dp, bottom = 28.dp),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                track?.name ?: "",
+                color = colors.text,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                buildString {
+                  append(track?.singer ?: "")
+                  if (!state.mvVideo && !state.resolving) append("  ·  暂无 MV，海报占位播放")
+                },
+                color = colors.textSecondary,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          Spacer(Modifier.height(14.dp))
+          ProgressBar(
+            state.positionMs,
+            state.durationMs,
+            onSeek = { controller.seekTo(it) },
+            scrub = scrub,
+            focusRequester = mvProgressFocus,
+            downFocusRequester = mvPlayFocus,
+            colors = colors,
+          )
+          Spacer(Modifier.height(14.dp))
+          MvTransportBar(
+            state = state,
+            onTogglePlay = { controller.togglePlay() },
+            onPrev = { controller.prev() },
+            onNext = { controller.next() },
+            onRewind = { controller.seekBy(-15_000L) },
+            onForward = { controller.seekBy(15_000L) },
+            onExitMv = { controller.exitMv() },
+            onShowQueue = { showMvQueue = true },
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            onSeek = { controller.seekTo(it) },
+            scrub = scrub,
+            scrubEnabled = !showMvQueue,
+            onHideControls = { controlsVisible = false; manualHidden = true },
+            playFocusRequester = mvPlayFocus,
+            progressFocusRequester = mvProgressFocus,
+            colors = colors,
+          )
+        }
+      }
       MvQueueDrawer(
         visible = showMvQueue,
         queue = state.queue,
         currentIndex = state.index,
         onSelect = { idx ->
           showMvQueue = false
-          controller.playAt(idx)
+          // MV 持续模式：队列点歌也留在 MV 页（有 MV 播 MV，没 MV 海报占位）。
+          controller.playMvAt(idx)
         },
         modifier = Modifier.align(Alignment.CenterEnd),
       )
@@ -278,11 +449,57 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     return
   }
 
-  // 播放页只有咖啡屋黑胶机一个样式（Yang 2026-12-04：其它两个清除掉，只用咖啡屋这个）。
+  // 播放页样式随主题：琥珀金=咖啡屋黑胶机（Yang 2026-12-04 定，原样不动）；
+  // 深蓝青=海报风（Yang 2026-12-22：跟手机版一样，深蓝底+右边海报圆角卡光晕，
+  // 左边歌名歌手歌词、底部控制栏/进度/波形青蓝）。布局骨架、焦点路径、空闲
+  // 5 秒隐藏/唤回、长按拉进度、MV/队列/EQ/音质/收藏入口两套共用同一份，不分叉。
   val colors = DarkPlayerColors
 
-  // 播放页根背景：全屏咖啡屋场景，不透明，底下的排行榜页面透不上来。
+  // 播放页根背景不透明，底下的排行榜页面透不上来。
   Box(modifier = modifier.fillMaxSize()) {
+    if (deepBlue) {
+      // 深蓝青底（Yang 2026-12-22：底色模糊全屏）：当前海报同图高斯模糊压暗
+      // 加深蓝罩铺满全屏边到边，海报卡和歌词浮在上面；切歌底图跟着换
+      // （posterUrl 按歌 id 解析），没海报退深蓝渐变。罩子别太透：深蓝
+      // 0.55~0.82 压住，左歌词右卡都看得清。
+      Box(
+        modifier = Modifier.fillMaxSize().background(
+          Brush.verticalGradient(
+            listOf(Color(0xFF12233A), Color(0xFF0F1B2D), Color(0xFF0A1420)),
+          ),
+        ),
+      )
+      if (!posterUrl.isNullOrEmpty()) {
+        AsyncImage(
+          model = ImageRequest.Builder(context)
+            .data(posterUrl)
+            .transformations(BlurTransformation(context, radius = 25f, sampling = 4f))
+            .crossfade(true)
+            .build(),
+          contentDescription = null,
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Crop,
+        )
+        Box(
+          modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+              0f to Color(0xFF0F1B2D).copy(alpha = 0.62f),
+              0.5f to Color(0xFF0F1B2D).copy(alpha = 0.55f),
+              1f to Color(0xFF0A1420).copy(alpha = 0.82f),
+            ),
+          ),
+        )
+        Box(
+          modifier = Modifier.fillMaxSize().background(
+            Brush.horizontalGradient(
+              0f to Color(0xFF0F1B2D).copy(alpha = 0.35f),
+              0.55f to Color.Transparent,
+              1f to Color.Transparent,
+            ),
+          ),
+        )
+      }
+    } else {
     // 播放页背景：全屏咖啡屋场景（res/drawable/player_cafe_bg.webp，1920x1080 居中裁切，
     // 不拉伸），整屏铺满。左侧歌名/歌手/歌词、右侧小一圈唱机、底部进度条+控制栏照常。
     Image(
@@ -291,11 +508,13 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
       modifier = Modifier.fillMaxSize(),
       contentScale = ContentScale.Crop,
     )
+    }
     // 左侧文字区轻微暗角 + 底部控制区轻微压暗：底图左半边是木架杂物、偏亮偏杂，
     // 白字直接压上去可读性差；暗角只压左侧和底部，右边唱机区和中间的景深不动。
     // 底部栏本身一动不动：仍是 1.0.20 那套控件自动隐藏（空闲 5 秒藏进度条+控制栏、
     // 只剩 40dp 波形线，方向键/确认键唤回，设置开关管用），这里只压暗背景，
     // 不碰隐藏逻辑。
+    if (!deepBlue) {
     Box(
       modifier = Modifier.fillMaxSize().background(
         Brush.horizontalGradient(
@@ -313,6 +532,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         ),
       ),
     )
+    }
 
     if (track == null) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -427,24 +647,9 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             },
             onToggleFav = { showPicker = true },
             onMv = {
-              // 跨源找 MV 要几秒，防连点重复查；提示用长一点的，免得还没查完就消失看着像没反应。
-              if (!mvLoading) {
-                mvLoading = true
-                android.widget.Toast.makeText(context, "正在获取 MV…", android.widget.Toast.LENGTH_LONG).show()
-                scope.launch {
-                  try {
-                    val info = runCatching { appContainer.mvResolver.getMvUrl(track) }.getOrNull()
-                    val url = info?.bestUrl()
-                    if (url != null) {
-                      controller.playMvUrl(url)
-                    } else {
-                      android.widget.Toast.makeText(context, "暂无可用 MV", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                  } finally {
-                    mvLoading = false
-                  }
-                }
-              }
+              // MV 持续模式：点 MV 立刻进 MV 页，海报占位先播着，后台找 MV；
+              // 找到切视频接进度，找不到占位播音频，不跳出来（见 controller.enterMv）。
+              controller.enterMv()
             },
             onShowQueue = { showMvQueue = true },
             onTuneClick = { showEqDialog = true },
@@ -476,11 +681,22 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         .offset(x = -48.dp, y = screenHeight * 0.211f)
         .size(turntableSize),
     ) {
-      Turntable(
-        picURL = track.picURL,
-        isPlaying = state.isPlaying,
-        modifier = Modifier.fillMaxSize(),
-      )
+      if (deepBlue) {
+        // 海报卡比唱机占位小一圈并上移：控制栏亮出来时不压波形/进度条右端。
+        DeepBluePosterCard(
+          posterUrl = posterUrl,
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .offset(y = -(screenHeight * 0.09f))
+            .size(screenHeight * 0.52f),
+        )
+      } else {
+        Turntable(
+          picURL = track.picURL,
+          isPlaying = state.isPlaying,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
     }
 
     MvQueueDrawer(
@@ -523,6 +739,72 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 // ============== 下方其余交互逻辑组件保持完全不变 =================================================================
+
+/**
+ * 深蓝青海报卡（Yang 2026-12-22，照手机版 C 版圆角卡加光晕）：右边圆角卡，
+ * 海报完整显示不裁人（Fit，方封面正好铺满、非方图也不裁），卡后海报模糊
+ * 光晕 + 青蓝径向光；没海报退深蓝渐变 + K logo。不可聚焦，不碰遥控焦点路径。
+ */
+@Composable
+private fun DeepBluePosterCard(posterUrl: String?, modifier: Modifier = Modifier) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val cyan = AppColors.BrandPrimary
+  var loadFailed by remember(posterUrl) { mutableStateOf(false) }
+  BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+    val cardSize = minOf(maxWidth, maxHeight)
+    if (!posterUrl.isNullOrEmpty() && !loadFailed) {
+      AsyncImage(
+        model = ImageRequest.Builder(context)
+          .data(posterUrl)
+          .transformations(BlurTransformation(context, radius = 25f, sampling = 4f))
+          .crossfade(true)
+          .build(),
+        contentDescription = null,
+        modifier = Modifier
+          .requiredSize(cardSize * 1.18f)
+          .clip(RoundedCornerShape(36.dp))
+          .graphicsLayer { alpha = 0.55f },
+        contentScale = ContentScale.Crop,
+      )
+    }
+    Box(
+      Modifier
+        .requiredSize(cardSize * 1.25f)
+        .background(
+          Brush.radialGradient(listOf(cyan.copy(alpha = 0.30f), Color.Transparent)),
+        ),
+    )
+    Box(
+      modifier = Modifier
+        .size(cardSize)
+        .clip(RoundedCornerShape(24.dp))
+        .background(
+          Brush.verticalGradient(listOf(Color(0xFF1A2C44), Color(0xFF0F1B2D))),
+        )
+        .border(1.dp, cyan.copy(alpha = 0.55f), RoundedCornerShape(24.dp)),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (!posterUrl.isNullOrEmpty() && !loadFailed) {
+        AsyncImage(
+          model = ImageRequest.Builder(context)
+            .data(posterUrl)
+            .crossfade(true)
+            .build(),
+          contentDescription = null,
+          modifier = Modifier.fillMaxSize(),
+          contentScale = ContentScale.Fit,
+          onError = { loadFailed = true },
+        )
+      } else {
+        Image(
+          painter = painterResource(R.drawable.logo_k_note),
+          contentDescription = null,
+          modifier = Modifier.size(96.dp),
+        )
+      }
+    }
+  }
+}
 
 @Composable
 private fun EqualizerDialog(onDismiss: () -> Unit) {
@@ -1062,7 +1344,7 @@ private fun ProgressBar(
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
       Text(
         fmt(shownMs),
-        color = if (highlighted) AppColors.AccentGreen else colors.textMuted,
+        color = if (highlighted) colors.accent else colors.textMuted,
         fontSize = 11.sp,
         fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
       )
@@ -1171,6 +1453,231 @@ private suspend fun tryRequestFocus(target: FocusRequester) {
   }
 }
 
+/**
+ * MV 底部控制栏（Yang 2026-12-21）：和播放页一样齐全——快退15秒/上一首/播放暂停/
+ * 下一首/快进15秒，左边退出MV，右边队列。长按左/右拉进度同播放页规则
+ * （短按移焦点，按住超阈值转拉进度，松开落点），方向键下隐藏整栏。
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun MvTransportBar(
+  state: com.kitv.music.playback.PlaybackState,
+  onTogglePlay: () -> Unit,
+  onPrev: () -> Unit,
+  onNext: () -> Unit,
+  onRewind: () -> Unit,
+  onForward: () -> Unit,
+  onExitMv: () -> Unit,
+  onShowQueue: () -> Unit,
+  positionMs: Long,
+  durationMs: Long,
+  onSeek: (Long) -> Unit,
+  scrub: ScrubState,
+  scrubEnabled: Boolean,
+  onHideControls: () -> Unit = {},
+  playFocusRequester: FocusRequester,
+  progressFocusRequester: FocusRequester,
+  colors: PlayerColors = DarkPlayerColors,
+) {
+  val exitFocus = remember { FocusRequester() }
+  val rwFocus = remember { FocusRequester() }
+  val prevFocus = remember { FocusRequester() }
+  val nextFocus = remember { FocusRequester() }
+  val ffFocus = remember { FocusRequester() }
+  val queueFocus = remember { FocusRequester() }
+  val focusManager = LocalFocusManager.current
+  var pendingScrubDir by remember { mutableStateOf(0) }
+  var pendingScrubAt by remember { mutableStateOf(0L) }
+  val latestPositionMs by rememberUpdatedState(positionMs)
+  LaunchedEffect(pendingScrubDir, pendingScrubAt, scrubEnabled) {
+    val dir = pendingScrubDir
+    if (dir != 0 && scrubEnabled && durationMs > 0) {
+      delay(SCRUB_LONG_PRESS_MS)
+      if (pendingScrubDir == dir && scrub.dir == 0) {
+        scrub.begin(dir, latestPositionMs, pendingScrubAt)
+        pendingScrubDir = 0
+      }
+    }
+  }
+  Box(
+    modifier = Modifier.fillMaxWidth().focusProperties {
+      down = FocusRequester.Cancel
+      up = progressFocusRequester
+    }.onPreviewKeyEvent { e ->
+      if (e.key == Key.DirectionDown && e.type == KeyEventType.KeyDown) {
+        onHideControls()
+        return@onPreviewKeyEvent true
+      }
+      val dir = when (e.key) {
+        Key.DirectionLeft -> -1
+        Key.DirectionRight -> 1
+        else -> return@onPreviewKeyEvent false
+      }
+      if (!scrubEnabled || durationMs <= 0) {
+        if (e.type == KeyEventType.KeyUp && scrub.dir != 0) {
+          scrub.commit(durationMs, onSeek)
+          pendingScrubDir = 0
+          return@onPreviewKeyEvent true
+        }
+        return@onPreviewKeyEvent false
+      }
+      val now = android.os.SystemClock.uptimeMillis()
+      when (e.type) {
+        KeyEventType.KeyDown -> {
+          when {
+            scrub.dir != 0 -> {
+              scrub.lastKeyAt = now
+              scrub.dir = dir
+            }
+            e.nativeKeyEvent.repeatCount == 0 -> {
+              pendingScrubDir = dir
+              pendingScrubAt = now
+            }
+            pendingScrubDir == dir && now - pendingScrubAt >= SCRUB_LONG_PRESS_MS -> {
+              scrub.begin(dir, positionMs, pendingScrubAt)
+              pendingScrubDir = 0
+            }
+          }
+          true
+        }
+        KeyEventType.KeyUp -> {
+          when {
+            scrub.dir != 0 -> {
+              scrub.commit(durationMs, onSeek)
+              pendingScrubDir = 0
+              true
+            }
+            pendingScrubDir == dir && now - pendingScrubAt >= SCRUB_LONG_PRESS_MS -> {
+              val heldSec = (now - pendingScrubAt) / 1000f
+              val distance = SCRUB_BASE_PER_SEC * heldSec +
+                0.5f * SCRUB_ACCEL_PER_SEC2 * heldSec * heldSec
+              scrub.begin(dir, positionMs, pendingScrubAt)
+              scrub.previewMs = (positionMs + dir * distance.toLong()).coerceIn(0L, durationMs)
+              scrub.commit(durationMs, onSeek)
+              pendingScrubDir = 0
+              true
+            }
+            pendingScrubDir == dir -> {
+              pendingScrubDir = 0
+              focusManager.moveFocus(if (dir < 0) FocusDirection.Left else FocusDirection.Right)
+              true
+            }
+            else -> false
+          }
+        }
+        else -> false
+      }
+    },
+  ) {
+    Row(
+      modifier = Modifier.align(Alignment.CenterStart),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      TvPill(
+        onClick = onExitMv,
+        containerColor = colors.pillBg,
+        contentColor = colors.pillContent,
+        accent = colors.accent,
+        focusRequester = exitFocus,
+        modifier = Modifier.focusProperties {
+          left = FocusRequester.Cancel
+          right = rwFocus
+        },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+      ) {
+        Text("退出MV", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+      }
+    }
+    Row(
+      modifier = Modifier.align(Alignment.Center),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      TvPill(
+        onClick = onRewind,
+        containerColor = colors.pillBg,
+        contentColor = colors.pillContent,
+        accent = colors.accent,
+        focusRequester = rwFocus,
+        modifier = Modifier.focusProperties {
+          left = exitFocus
+          right = prevFocus
+        },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Filled.FastRewind, contentDescription = "快退15秒", modifier = Modifier.size(20.dp))
+          Text("15", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+      }
+      IconPill(
+        Icons.Filled.SkipPrevious,
+        focusRequester = prevFocus,
+        onClick = onPrev,
+        colors = colors,
+        modifier = Modifier.focusProperties {
+          left = rwFocus
+          right = playFocusRequester
+        },
+      )
+      IconPill(
+        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+        large = true,
+        focusRequester = playFocusRequester,
+        filled = true,
+        onClick = onTogglePlay,
+        colors = colors,
+        modifier = Modifier.focusProperties {
+          left = prevFocus
+          right = nextFocus
+        },
+      )
+      IconPill(
+        Icons.Filled.SkipNext,
+        focusRequester = nextFocus,
+        onClick = onNext,
+        colors = colors,
+        modifier = Modifier.focusProperties {
+          left = playFocusRequester
+          right = ffFocus
+        },
+      )
+      TvPill(
+        onClick = onForward,
+        containerColor = colors.pillBg,
+        contentColor = colors.pillContent,
+        accent = colors.accent,
+        focusRequester = ffFocus,
+        modifier = Modifier.focusProperties {
+          left = nextFocus
+          right = queueFocus
+        },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("15", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          Icon(Icons.Filled.FastForward, contentDescription = "快进15秒", modifier = Modifier.size(20.dp))
+        }
+      }
+    }
+    Row(
+      modifier = Modifier.align(Alignment.CenterEnd),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      IconPill(
+        Icons.AutoMirrored.Filled.QueueMusic,
+        focusRequester = queueFocus,
+        onClick = onShowQueue,
+        colors = colors,
+        modifier = Modifier.focusProperties {
+          left = ffFocus
+          right = FocusRequester.Cancel
+        },
+      )
+    }
+  }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun MvQueueDrawer(
@@ -1207,11 +1714,11 @@ private fun MvQueueDrawer(
   ) {
     // 咖啡屋配色（Yang 2026-12-14：白底面板跟咖啡屋不搭）：深棕半透明透出一点底图，
     // 米白字、当前歌琥珀金（跟底部栏 WaveformAmber 一个色）。位置/大小/遥控不动。
-    Box(modifier = Modifier.fillMaxHeight().width(360.dp).background(Color(0xFF1A120B).copy(alpha = 0.90f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
+    Box(modifier = Modifier.fillMaxHeight().width(360.dp).background(AppColors.BgPanel.copy(alpha = 0.92f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
       Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
           "播放队列 (${queue.size})",
-          color = Color(0xFFF7EFE3),
+          color = AppColors.TextPrimary,
           fontSize = 16.sp,
           fontWeight = FontWeight.Bold,
         )
@@ -1275,7 +1782,7 @@ private fun QueueRow(
         } else {
           Text(
             "${index + 1}",
-            color = Color(0xFF9A938A),
+            color = AppColors.TextMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
           )
@@ -1285,7 +1792,7 @@ private fun QueueRow(
       Column(modifier = Modifier.weight(1f)) {
         Text(
           track.name,
-          color = if (isCurrent) AppColors.WaveformAmber else Color(0xFFF7EFE3),
+          color = if (isCurrent) AppColors.WaveformAmber else AppColors.TextPrimary,
           fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold,
           maxLines = 1,
@@ -1293,7 +1800,7 @@ private fun QueueRow(
         )
         Text(
           track.singer,
-          color = if (isCurrent) Color(0xFFD8C9B0) else Color(0xFFB9C0BB),
+          color = if (isCurrent) AppColors.TextSecondary else AppColors.TextMuted,
           fontSize = 11.sp,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,

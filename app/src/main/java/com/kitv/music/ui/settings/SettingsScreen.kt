@@ -352,6 +352,25 @@ fun SettingsScreen(
             }
         }
 
+        Section("外观风格") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.kitv.music.data.store.TvThemeStyle.entries.forEach { style ->
+                    TvPill(
+                        onClick = { scope.launch { appContainer.settingsStore.update { it.copy(tvTheme = style) } } },
+                        selected = settings.tvTheme == style,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(style.label, fontSize = 13.sp)
+                    }
+                }
+            }
+            Text(
+                "深蓝青：整套深蓝底、青蓝点缀，播放页咖啡屋底图保留只换强调色，顶栏带 K logo。",
+                color = AppColors.TextMuted,
+                fontSize = 11.sp,
+            )
+        }
+
         Section("歌词大小") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.kitv.music.data.store.LyricSize.entries.forEach { size ->

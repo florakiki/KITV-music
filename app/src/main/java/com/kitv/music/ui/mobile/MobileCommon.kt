@@ -80,7 +80,7 @@ fun TrackRowMobile(
     ) {
         if (showCover) {
             CoverImage(
-                track.picURL,
+                rememberPosterUrl(track),
                 Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(8.dp)),

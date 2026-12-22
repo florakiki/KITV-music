@@ -2,6 +2,7 @@ package com.kitv.music.ui.mobile
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,11 +55,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kitv.music.R
 import com.kitv.music.data.model.BoardInfo
 import com.kitv.music.data.model.SonglistInfo
 import com.kitv.music.data.model.SonglistTag
@@ -74,6 +77,7 @@ import com.kitv.music.ui.recommend.mixedBoards
 import com.kitv.music.ui.recommend.mixedKindColors
 import com.kitv.music.ui.recommend.pickMixedBoard
 import com.kitv.music.ui.theme.AppColors
+import com.kitv.music.ui.theme.AppPalette
 
 /**
  * 手机首页（QQ风设计图）：顶部 KITV音乐 + 搜索条、推荐 / 歌单 / 排行榜三个 tab、
@@ -162,15 +166,13 @@ fun MobileHomeScreen(
         item {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(AppColors.BrandPrimary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("K", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                }
+                // 顶栏 logo 恢复以前的音符K（Yang 2026-12-22 定）：三套主题
+                // 都用原音符K，无框直接放。
+                Image(
+                    painter = painterResource(com.kitv.music.R.drawable.logo_k_note),
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp),
+                )
                 Spacer(Modifier.width(10.dp))
                 Text("KITV音乐", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
                 Spacer(Modifier.weight(1f))
@@ -189,7 +191,7 @@ fun MobileHomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.White)
+                    .background(AppColors.Card)
                     .clickable(onClick = onOpenSearch)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -330,7 +332,7 @@ fun MobileHomeScreen(
                                         modifier = Modifier.size(64.dp).clip(CircleShape).background(AppColors.BrandPrimary),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Filled.ArrowForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                                        Icon(Icons.Filled.ArrowForward, contentDescription = null, tint = AppColors.OnAccent, modifier = Modifier.size(26.dp))
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
@@ -448,7 +450,7 @@ private fun SonglistCard(info: SonglistInfo, modifier: Modifier = Modifier, onOp
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
+            .background(AppColors.Card)
             .clickable { onOpen(info) }
             .padding(10.dp),
     ) {
@@ -466,7 +468,7 @@ private fun SonglistCard(info: SonglistInfo, modifier: Modifier = Modifier, onOp
                     .background(AppColors.BrandPrimary),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.PlayArrow, contentDescription = "播放", tint = AppColors.OnAccent, modifier = Modifier.size(22.dp))
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -489,7 +491,7 @@ private fun ViewAllSonglistCardMobile(modifier: Modifier = Modifier, onClick: ()
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
+            .background(AppColors.Card)
             .clickable { onClick() }
             .padding(10.dp),
     ) {
@@ -499,7 +501,7 @@ private fun ViewAllSonglistCardMobile(modifier: Modifier = Modifier, onClick: ()
                 .background(AppColors.BrandPrimary),
             contentAlignment = Alignment.Center,
         ) {
-            Text("查看全部", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("查看全部", color = AppColors.OnAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(8.dp))
         Text("查看全部", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AppColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)

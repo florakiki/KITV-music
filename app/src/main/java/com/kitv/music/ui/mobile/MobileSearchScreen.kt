@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -223,6 +225,25 @@ fun MobileSearchScreen(
                         Text("没搜到相关结果，换个关键词试试。", color = AppColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 16.dp))
                     }
                 }
+                // 「全部」单曲排最前直接显示歌名点播（Yang 2026-12-22：搜歌名整屏
+                // 全是歌手、看不到单曲，根子是歌手区排在歌曲区前面且歌手列表很长）；
+                // 后面再歌手/专辑/歌单分区，单曲没结果时自然只显示其它分区。
+                if ((tab == SearchTab.ALL || tab == SearchTab.SONGS) && tracks.isNotEmpty()) {
+                    item {
+                        Text("单曲", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    items(tracks) { track ->
+                        val idx = tracks.indexOf(track)
+                        TrackRowMobile(
+                            track = track,
+                            isPlaying = track.id == playingId,
+                            onClick = {
+                                playList(tracks, idx)
+                                onOpenPlayer()
+                            },
+                        )
+                    }
+                }
                 if ((tab == SearchTab.ALL || tab == SearchTab.ARTISTS) && artists.isNotEmpty()) {
                     item {
                         Text("歌手", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, modifier = Modifier.padding(vertical = 6.dp))
@@ -250,22 +271,6 @@ fun MobileSearchScreen(
                             }
                             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = AppColors.TextMuted)
                         }
-                    }
-                }
-                if ((tab == SearchTab.ALL || tab == SearchTab.SONGS) && tracks.isNotEmpty()) {
-                    item {
-                        Text("歌曲", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, modifier = Modifier.padding(vertical = 6.dp))
-                    }
-                    items(tracks) { track ->
-                        val idx = tracks.indexOf(track)
-                        TrackRowMobile(
-                            track = track,
-                            isPlaying = track.id == playingId,
-                            onClick = {
-                                playList(tracks, idx)
-                                onOpenPlayer()
-                            },
-                        )
                     }
                 }
                 if ((tab == SearchTab.ALL || tab == SearchTab.ALBUMS) && albums.isNotEmpty()) {
@@ -432,7 +437,16 @@ fun AlbumDetailView(
     }
 }
 
-/** 歌手页：头像 + 名字 + 统计，热门歌曲列表，下面是专辑列表，点专辑进专辑详情。 */
+/**
+ * 歌手页：头像 + 名字 + 统计，页签 热门 / 全部歌曲 / 专辑（Yang 2026-12-22：
+ * 播放页点歌手只看到热门、没有全部歌曲）。默认停在「全部歌曲」：首屏是
+ * fetchArtistDetail 给的第 0 页（热门+首屏歌去重），往下翻到底自动拉下一页
+ * （fetchArtistSongsPage，每页 30 首，四源都支持翻页：酷狗 singer/song 直翻，
+ * QQ/酷我/网易搜歌按歌手 id 过滤翻页），总数标歌手页显示的 songCount，
+ * 已显示数实时对得上；拉完/拉不到更多时脚标明说已显示全部 N 首。
+ * 「热门」是首屏前 30 首；专辑页签保留查看全部专辑浮层。
+ * 底栏歌手名入口、搜索歌手、首页歌手都走这个页，进来就能看全部。
+ */
 @Composable
 fun ArtistDetailView(
     artist: ArtistInfo,
@@ -442,12 +456,54 @@ fun ArtistDetailView(
     onOpenAlbum: (AlbumInfo) -> Unit,
 ) {
     androidx.activity.compose.BackHandler { onBack() }
+    val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<ArtistDetail?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var showAllAlbums by remember { mutableStateOf(false) }
+    // 0 热门 / 1 全部歌曲 / 2 专辑；默认全部歌曲。
+    var artistTab by remember { mutableStateOf(1) }
+    var songs by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var songsPage by remember { mutableStateOf(1) }
+    var songsHasMore by remember { mutableStateOf(false) }
+    var loadingSongs by remember { mutableStateOf(false) }
     LaunchedEffect(artist) {
-        detail = runCatching { appContainer.artists.fetchArtistDetail(artist) }.getOrNull()
+        val d = runCatching { appContainer.artists.fetchArtistDetail(artist) }.getOrNull()
+        detail = d
+        songs = d?.hotSongs ?: emptyList()
+        songsPage = d?.songsNextPage ?: 1
+        songsHasMore = d?.songsHasMore ?: false
         loaded = true
+    }
+    fun loadMoreSongs() {
+        if (loadingSongs || !songsHasMore) return
+        loadingSongs = true
+        val page = songsPage
+        scope.launch {
+            val r = runCatching {
+                appContainer.artists.fetchArtistSongsPage(artist, page, detail?.artist?.picURL)
+            }.getOrNull()
+            if (r == null) {
+                songsHasMore = false
+            } else {
+                val before = songs.size
+                songs = (songs + r.items).distinctBy { it.id }
+                // 一页拉回来全是已有的（搜歌翻页的源会重复）就停，别死循环拉。
+                songsHasMore = if (songs.size == before) false else r.hasMore
+                songsPage = page + 1
+            }
+            loadingSongs = false
+        }
+    }
+    val songsListState = rememberLazyListState()
+    val songsNearEnd by remember {
+        derivedStateOf {
+            val info = songsListState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
+        }
+    }
+    LaunchedEffect(songsNearEnd, artistTab) {
+        if (songsNearEnd && artistTab == 1) loadMoreSongs()
     }
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
@@ -462,22 +518,28 @@ fun ArtistDetailView(
                 Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = AppColors.TextPrimary)
             }
             CoverImage(
-                artist.picURL,
+                detail?.artist?.picURL ?: artist.picURL,
                 modifier = Modifier.size(64.dp).clip(CircleShape),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(artist.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val stats = listOfNotNull(
-                    artist.songCount?.let { "${it} 首" },
-                    artist.albumCount?.let { "${it} 张专辑" },
+                    (detail?.artist?.songCount ?: artist.songCount)?.let { "${it} 首" },
+                    (detail?.artist?.albumCount ?: artist.albumCount)?.let { "${it} 张专辑" },
                 ).joinToString(" · ")
                 if (stats.isNotEmpty()) {
                     Text(stats, fontSize = 13.sp, color = AppColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("热门", "全部歌曲", "专辑").forEachIndexed { idx, label ->
+                PlatformChip(label, artistTab == idx) { artistTab = idx }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         when {
             !loaded -> {
                 Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
@@ -489,58 +551,93 @@ fun ArtistDetailView(
             }
             else -> {
                 val d = detail!!
-                LazyColumn(Modifier.fillMaxSize()) {
-                    if (d.albums.isNotEmpty()) {
-                        item {
-                            // “查看全部专辑”：点进去是全部专辑网格（分页拉），关掉回这里。
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
-                                Text("专辑 (${d.artist.albumCount ?: d.albums.size})", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "查看全部 >",
-                                    fontSize = 13.sp,
-                                    color = AppColors.BrandPrimary,
-                                    modifier = Modifier.clickable { showAllAlbums = true },
-                                )
-                            }
-                        }
-                        items(d.albums, key = { "${it.source.key}_${it.id}" }) { album ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clickable { onOpenAlbum(album) }.padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                CoverImage(album.picURL, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(album.name, fontSize = 15.sp, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${album.singer} · ${album.songCount?.let { "$it 首" } ?: ""}", fontSize = 12.sp, color = AppColors.TextSecondary, maxLines = 1)
+                when (artistTab) {
+                    2 -> {
+                        if (d.albums.isEmpty()) {
+                            Text("这个歌手暂时没有专辑", color = AppColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 16.dp))
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                item {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                                        Text("专辑 (${d.artist.albumCount ?: d.albums.size})", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            "查看全部 >",
+                                            fontSize = 13.sp,
+                                            color = AppColors.BrandPrimary,
+                                            modifier = Modifier.clickable { showAllAlbums = true },
+                                        )
+                                    }
                                 }
-                                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = AppColors.TextMuted)
+                                items(d.albums, key = { "${it.source.key}_${it.id}" }) { album ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenAlbum(album) }.padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CoverImage(album.picURL, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(album.name, fontSize = 15.sp, color = AppColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${album.singer} · ${album.songCount?.let { "$it 首" } ?: ""}", fontSize = 12.sp, color = AppColors.TextSecondary, maxLines = 1)
+                                        }
+                                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = AppColors.TextMuted)
+                                    }
+                                }
+                                item { Spacer(Modifier.height(96.dp)) }
                             }
                         }
                     }
-                    if (d.hotSongs.isNotEmpty()) {
-                        item {
-                            Text("热门歌曲 (${d.hotSongs.size})", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, modifier = Modifier.padding(vertical = 6.dp))
-                        }
-                        items(d.hotSongs) { track ->
-                            val idx = d.hotSongs.indexOf(track)
-                            TrackRowMobile(
-                                track = track,
-                                isPlaying = track.id == playingId,
-                                onClick = {
-                                    playList(d.hotSongs, idx)
-                                    onOpenPlayer()
-                                },
-                            )
+                    else -> {
+                        val shown = if (artistTab == 0) songs.take(30) else songs
+                        if (shown.isEmpty()) {
+                            Text("这个歌手暂时没有可播的歌曲", color = AppColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 16.dp))
+                        } else {
+                            LazyColumn(state = songsListState, modifier = Modifier.fillMaxSize()) {
+                                item {
+                                    val total = d.artist.songCount ?: artist.songCount
+                                    Text(
+                                        if (artistTab == 0) "热门歌曲 (${shown.size})"
+                                        else "全部歌曲 (${total ?: shown.size}) · 已显示 ${shown.size} 首",
+                                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        color = AppColors.TextPrimary,
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                    )
+                                }
+                                items(shown) { track ->
+                                    val idx = shown.indexOf(track)
+                                    TrackRowMobile(
+                                        track = track,
+                                        isPlaying = track.id == playingId,
+                                        onClick = {
+                                            playList(shown, idx)
+                                            onOpenPlayer()
+                                        },
+                                    )
+                                }
+                                if (artistTab == 1) {
+                                    item {
+                                        Box(
+                                            Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            when {
+                                                loadingSongs -> Text("正在加载更多…", color = AppColors.TextMuted, fontSize = 13.sp)
+                                                songsHasMore -> Text(
+                                                    "加载更多",
+                                                    color = AppColors.BrandPrimary,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.clickable { loadMoreSongs() }.padding(8.dp),
+                                                )
+                                                else -> Text("已显示全部 ${shown.size} 首", color = AppColors.TextMuted, fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                                item { Spacer(Modifier.height(96.dp)) }
+                            }
                         }
                     }
-                    if (d.hotSongs.isEmpty() && d.albums.isEmpty()) {
-                        item {
-                            Text("这个歌手暂时没有可播的内容", color = AppColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 16.dp))
-                        }
-                    }
-                    item { Spacer(Modifier.height(96.dp)) }
                 }
             }
         }
@@ -554,7 +651,7 @@ fun ArtistDetailView(
                 initialAlbums = d.albums,
                 initialNextPage = d.albumsNextPage,
                 initialHasMore = d.albumsHasMore,
-                allSongs = d.hotSongs,
+                allSongs = songs,
                 totalCount = d.artist.albumCount,
                 onBack = { showAllAlbums = false },
                 onOpenPlayer = onOpenPlayer,
@@ -573,7 +670,7 @@ private fun PlatformChip(label: String, selected: Boolean, onClick: () -> Unit) 
         label = { Text(label, fontSize = 13.sp) },
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = AppColors.BrandPrimary,
-            selectedLabelColor = androidx.compose.ui.graphics.Color.White,
+            selectedLabelColor = AppColors.OnAccent,
         ),
     )
 }

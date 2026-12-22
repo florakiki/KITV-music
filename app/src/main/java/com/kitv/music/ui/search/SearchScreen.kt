@@ -385,10 +385,13 @@ private fun ResultsPane(
     LaunchedEffect(artistDetail) { if (artistDetail == null) restore.restoreTo(artistEntryKey) }
     LaunchedEffect(tracks) { albumDetail = null; albumEntryKey = null }
     LaunchedEffect(artists) { artistDetail = null; artistEntryKey = null }
-    // 结果区最顶上那张卡片（左边键盘按右的落点）：按屏幕上从上到下的顺序——
-    // 歌手卡片 → 歌单卡片 → 专辑卡片 → 歌曲第 0 行；只算当前 tab 显示的那几类。
+    // 结果区最顶上那张卡片（左边键盘按右的落点）：「全部」单曲排最前
+    // （Yang 2026-12-22，手机电视同修：搜歌名整屏歌手看不到单曲），有单曲先落
+    // 歌曲第 0 行，歌手/歌单/专辑区在歌曲后面（footer）；没单曲才落卡片区。
+    // 其它 tab 按屏幕顺序歌手 → 歌单 → 专辑 → 歌曲。
     LaunchedEffect(tab, artists, songlists, albums, tracks) {
         restore.topCardKey = when {
+            tab == SearchTab.ALL && tracks.isNotEmpty() -> "search_tracks_row0"
             (tab == SearchTab.ALL || tab == SearchTab.ARTISTS) && artists.isNotEmpty() ->
                 "${artists.first().source.key}_${artists.first().id}"
             (tab == SearchTab.ALL || tab == SearchTab.PLAYLISTS) && songlists.isNotEmpty() -> {
@@ -416,6 +419,10 @@ private fun ResultsPane(
             if ((tab == SearchTab.ALL || tab == SearchTab.ALBUMS) && albums.isNotEmpty()) add(HeaderSection.ALBUMS)
         }
     }
+    // 「全部」且有单曲：歌手/歌单/专辑区挪到歌曲列表后面的 footer，单曲先显示；
+    // 没单曲或其它 tab 保持 header 原样（单曲没结果才先显示其它分区）。
+    val sectionsInFooter = tab == SearchTab.ALL && tracks.isNotEmpty() && visibleCardSections.isNotEmpty()
+    val lastRowFocus = remember { FocusRequester() }
     // 歌单去重（下面 header 和 onHeaderKey 都要用，提上来只算一次）。
     val uniqueSonglists = remember(songlists) { songlists.distinctBy { it.id + "_" + it.source.key } }
     // 各区第一张卡片的 key（和上面 topCardKey 同一套算法）：区之间移焦点时的落点。
@@ -432,10 +439,24 @@ private fun ResultsPane(
         val idx = visibleCardSections.indexOf(cur)
         if (idx < 0) return false
         val targetIdx = idx + delta
-        // 往上出了第一个区：回上面的分类 tab 行（和歌曲第 0 行按上的出口一样）。
-        if (targetIdx < 0) { onSongsExitUp?.invoke(); return true }
-        // 往下出了最后一个区：进歌曲第 0 行（header 占布局 0 号位，它是 1 号位）。
+        // 往上出了第一个区：footer 模式回最后一首歌；header 模式回分类 tab 行。
+        if (targetIdx < 0) {
+            if (sectionsInFooter) {
+                scope.launch {
+                    runCatching { tracksListState.scrollToItem(tracks.size) }
+                    delay(80)
+                    runCatching { lastRowFocus.requestFocus() }
+                    delay(50)
+                    runCatching { lastRowFocus.requestFocus() }
+                }
+            } else {
+                onSongsExitUp?.invoke()
+            }
+            return true
+        }
+        // 往下出了最后一个区：footer 模式已到底吃键；header 模式进歌曲第 0 行。
         if (targetIdx >= visibleCardSections.size) {
+            if (sectionsInFooter) return true
             if (tracks.isEmpty()) return true  // 没有歌曲：到底了，停住吃键。
             scope.launch {
                 runCatching { tracksListState.scrollToItem(1) }
@@ -449,7 +470,10 @@ private fun ResultsPane(
         val key = firstSectionKey(visibleCardSections[targetIdx]) ?: return false
         if (restore.tryFocusSync(key)) return true
         scope.launch {
-            runCatching { tracksListState.scrollToItem(0) }
+            // footer 在布局最后（header 0 号 + 歌曲行 + footer）；header 在 0 号位。
+            runCatching {
+                tracksListState.scrollToItem(if (sectionsInFooter) tracks.size + 1 else 0)
+            }
             restore.restoreTo(key)
         }
         return true
@@ -481,18 +505,9 @@ private fun ResultsPane(
             // 专辑那排被顶在屏幕底边、按下也拉不下来，歌曲 TrackList 只剩 0 高。
             // 没有歌曲时也一样（只有 header，没有行）：区多了照样能滚。
             val nowId = appContainer.playbackController.state.collectAsState().value.currentTrack?.id
-            TrackList(
-                tracks = tracks,
-                modifier = Modifier.fillMaxSize(),
-                nowPlayingId = nowId,
-                trapFocus = true,
-                onExitUp = onSongsExitUp,
-                onFocusedIndexChange = { headerSection = null },
-                headerHasFocus = headerSection != null,
-                onHeaderKey = { delta -> onHeaderKey(delta) },
-                listState = tracksListState,
-                entryFocuser = restore.focuserFor("search_tracks_row0"),
-                header = {
+            // 歌手/歌单/专辑三个卡片区：「全部」有单曲时放 footer（单曲后面），
+            // 其它情况放 header（原样）。同一份内容只写一遍。
+            val cardSections: @Composable () -> Unit = {
                     if ((tab == SearchTab.ALL || tab == SearchTab.ARTISTS) && artists.isNotEmpty()) {
                         SectionHeader("歌手 (${artists.size})")
                         LazyRow(
@@ -558,10 +573,44 @@ private fun ResultsPane(
                         }
                         Spacer(Modifier.padding(top = 8.dp))
                     }
-                    if (tracks.isNotEmpty()) {
-                        SectionHeader("歌曲 (${tracks.size})")
+            }
+            TrackList(
+                tracks = tracks,
+                modifier = Modifier.fillMaxSize(),
+                nowPlayingId = nowId,
+                trapFocus = true,
+                onExitUp = onSongsExitUp,
+                onFocusedIndexChange = { headerSection = null },
+                headerHasFocus = headerSection != null,
+                onHeaderKey = { delta -> onHeaderKey(delta) },
+                listState = tracksListState,
+                entryFocuser = restore.focuserFor("search_tracks_row0"),
+                lastRowFocuser = lastRowFocus,
+                onExitDown = {
+                    // 最后一首按下进 footer 第一个卡片区（歌手/歌单/专辑）。
+                    if (sectionsInFooter) {
+                        val first = visibleCardSections.firstOrNull()
+                        val key = first?.let { firstSectionKey(it) }
+                        if (key != null) {
+                            scope.launch {
+                                runCatching { tracksListState.scrollToItem(tracks.size + 1) }
+                                delay(80)
+                                restore.restoreTo(key)
+                            }
+                        }
                     }
                 },
+                header = {
+                    if (sectionsInFooter) {
+                        SectionHeader("单曲 (${tracks.size})")
+                    } else {
+                        cardSections()
+                        if (tracks.isNotEmpty()) {
+                            SectionHeader("歌曲 (${tracks.size})")
+                        }
+                    }
+                },
+                footer = if (sectionsInFooter) cardSections else null,
                 onPlay = { idx -> playList(tracks, idx); onOpenPlayer() },
             )
             albumDetail?.let { album ->

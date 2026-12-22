@@ -262,6 +262,9 @@ fun TrackList(
     trapFocus: Boolean = false,
     /** trapFocus 且在第 0 行按上时调用（浮层内往上走：歌手页回专辑行、搜索页回 tab 行）；不设就停在第 0 行。 */
     onExitUp: (() -> Unit)? = null,
+    /** trapFocus 且在最后一行按下时调用（搜索「全部」单曲在前、歌手/专辑/歌单区在
+     *  footer，最后一首按下进 footer 区）；不设就停在最后一行。 */
+    onExitDown: (() -> Unit)? = null,
     /** 焦点在 header 那块内容上时为 true（调用方在 header 的卡片上用 onFocusChanged 跟踪）。
      * 为 true 时上下键不再按歌曲行步进，改走 [onHeaderKey]。不传就是 false，老样子。 */
     headerHasFocus: Boolean = false,
@@ -277,6 +280,8 @@ fun TrackList(
     /** 浮层入口用的请求器：挂在第 0 行上。左边面板按右 / 顶栏按下时，
      *  浮层通过它把焦点送到列表最上面那一行。 */
     entryFocuser: FocusRequester? = null,
+    /** 挂在最后一行上（footer 区按上回最后一首用）。 */
+    lastRowFocuser: FocusRequester? = null,
     /** 列表最前面的一块内容（歌手页用它把歌手头 + 专辑区放进同一列里，整页顺着往下滚，
      *  不用收起/展开那套状态切换）。不传就没有这一项。 */
     header: (@Composable () -> Unit)? = null,
@@ -355,7 +360,7 @@ fun TrackList(
         val target = focusedIndex + delta
         if (target < 0 || target >= tracks.size) {
             if (!trapFocus) return false
-            if (delta < 0) onExitUp?.invoke()
+            if (delta < 0) onExitUp?.invoke() else onExitDown?.invoke()
             return true
         }
         // 布局下标 = 歌曲下标 + header 偏移。
@@ -465,6 +470,7 @@ fun TrackList(
                 // 浮层入口请求器挂在第 0 行上（和本行自己的请求器并存，一行可以挂多个，
                 // 和歌手页第一张专辑卡片上 anchorFocus + albumRestore 并存一个道理）。
                 .then(if (index == 0 && entryFocuser != null) Modifier.focusRequester(entryFocuser) else Modifier)
+                .then(if (index == tracks.lastIndex && lastRowFocuser != null) Modifier.focusRequester(lastRowFocuser) else Modifier)
                 .onFocusChanged {
                     if (it.isFocused) {
                         focusedIndex = index

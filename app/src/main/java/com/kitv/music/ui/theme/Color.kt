@@ -1,82 +1,95 @@
 package com.kitv.music.ui.theme
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
-/** QQ 音乐风浅色主题（florakiki fork 改版，见 README“Fork 说明”）。
- *  Tokens 取自 2026-11-15 定稿的 KI 音乐设计图方案 B：
- *  浅白底 #F4F6F4、白卡片、QQ 绿 #00C168、深绿 #00A656、明黄 #FFE45C。
- *  Token 名字与原版保持一致，只换取值，其余界面不用改代码。
- *
- *  Token taxonomy:
- *   - Bg* / Card*       → surfaces
- *   - BrandPrimary      → the brand hue itself; do not bind to it directly in UI, use semantics
- *   - Selected / Focus  → interaction states (Focus is a *deeper* green so the
- *                          focus ring reads above the static selected pill on white)
- *   - Progress / Waveform → playback graphics
- *   - LyricActive       → current line; deep green so it pops against gray idle lines
- *   - Danger / Warning / Info → functional accents reserved for non-brand semantics
- *   - Text*             → typography ramp
- *   - Source* / Quality* → per-platform identity tints (used in chips + focused-row tint)
+/**
+ * 三套配色共用同一批 token 名，靠 [AppColors.palette] 切换：
+ *  - [AppPalette.LIGHT_QQ]：手机版 QQ 音乐风浅色（浅白底、白卡片、QQ 绿），原样不动。
+ *  - [AppPalette.AMBER_NIGHT]：琥珀金夜视（Yang 2026-12-21 定）：电视整套 + 手机夜视整套。
+ *    深棕底、米白字、柔和琥珀金强调（#D9A441，比原 #E8B341 压一档，不艳不刺眼；
+ *    焦点框用略亮一档 #E3B45C，温和不扎眼）。
+ *  - [AppPalette.DEEP_BLUE]：深蓝青（Yang 2026-12-22 定，电视手机都要）：深蓝底
+ *    #0F1B2D + 青蓝 #25D1DA 点缀，Amazon Music 那种色，焦点框略亮一档 #5FE3EA。
+ * token 是带 getter 的 val，读的时候按当前 palette 取值；palette 是 Compose state，
+ * 切换时读过 token 的界面自动重组，设置里切主题立刻整套换掉、不用重启。
+ * 电视版按设置选琥珀金/深蓝青；手机版按设置选 QQ绿/琥珀金夜视/深蓝青。
  */
+enum class AppPalette { LIGHT_QQ, AMBER_NIGHT, DEEP_BLUE }
+
 object AppColors {
-    val BgDeep = Color(0xFFF4F6F4)
-    val BgPanel = Color(0xFFFFFFFF)
-    val Card = Color(0xFFFFFFFF)
-    val CardElevated = Color(0xFFF7F9F7)
+    var palette by mutableStateOf(AppPalette.AMBER_NIGHT)
+    /** 深色套（夜视/深蓝青）：状态栏图标、弹窗 scheme 按这个走。 */
+    val isDark: Boolean get() = palette != AppPalette.LIGHT_QQ
+    private fun c(light: Long, amber: Long, blue: Long): Color = Color(
+        when (palette) {
+            AppPalette.LIGHT_QQ -> light
+            AppPalette.AMBER_NIGHT -> amber
+            AppPalette.DEEP_BLUE -> blue
+        },
+    )
 
-    // ── Brand (single hue, two intensities). UI binds to semantic aliases below. ────────
-    val BrandPrimary = Color(0xFF00C168)          // QQ 绿
-    val BrandBright  = Color(0xFF00A656)          // 深绿 — 焦点环 / 当前歌词
+    val BgDeep: Color get() = c(0xFFF4F6F4, 0xFF1B130C, 0xFF0F1B2D)
+    val BgPanel: Color get() = c(0xFFFFFFFF, 0xFF261B11, 0xFF16263C)
+    val Card: Color get() = c(0xFFFFFFFF, 0xFF2B2014, 0xFF1A2C44)
+    val CardElevated: Color get() = c(0xFFF7F9F7, 0xFF37291A, 0xFF223854)
 
-    // Kept as physical aliases for incremental migration. New code should prefer the
-    // semantic tokens below.
-    val AccentGreen = BrandPrimary
-    val AccentGreenDim = Color(0x5900C168)
-    val NeonGreen = BrandPrimary
+    // Brand：浅色 QQ 绿 / 夜视柔和琥珀金 / 深蓝青青蓝。UI 绑语义 token，别直接绑这里。
+    val BrandPrimary: Color get() = c(0xFF00C168, 0xFFD9A441, 0xFF25D1DA)
+    val BrandBright: Color get() = c(0xFF00A656, 0xFFE3B45C, 0xFF5FE3EA)
 
-    // ── Interaction state (semantic) ──────────────────────────────────────────────────────
-    val Selected      = BrandPrimary                       // pill 选中 / 当前 tab / now-playing
-    val Focus         = BrandBright                        // 焦点环 — 比 Selected 略深一档
-    val Progress      = BrandPrimary.copy(alpha = 0.92f)   // 进度条
-    val WaveformGhost = BrandPrimary.copy(alpha = 0.40f)   // 波形副线（旧绿，已不用，波形线 1.0.21 改琥珀金）
-    val WaveformAmber = Color(0xFFE8B341)   // 波形线琥珀金（1.0.21，Yang 定）— 跟咖啡屋暖灯、木桌一个色；跟 Warning 同一个琥珀值
+    // 历史别名（名字带 Green，取值跟 palette 走，夜视下是琥珀金）。
+    val AccentGreen: Color get() = BrandPrimary
+    val AccentGreenDim: Color get() = BrandPrimary.copy(alpha = 0.35f)
+    val NeonGreen: Color get() = BrandPrimary
 
-    // ── Functional (non-brand) ───────────────────────────────────────────────────────────
-    val Danger  = Color(0xFFEF5A6F)   // 删除 / 退出确定 / 清空 — 红
-    val Warning = Color(0xFFE8B341)   // 「已切换音源」「降级到 320k」 — 琥珀
-    val Info    = Color(0xFF61AFEF)   // MV badge / 通知 — 蓝
+    // Interaction state
+    val Selected: Color get() = BrandPrimary
+    val Focus: Color get() = BrandBright
+    val Progress: Color get() = BrandPrimary.copy(alpha = 0.92f)
+    val WaveformGhost: Color get() = BrandPrimary.copy(alpha = 0.40f)
+    val WaveformAmber: Color get() = c(0xFFE8B341, 0xFFD9A441, 0xFF25D1DA)
 
-    val TextPrimary = Color(0xFF1A1D1B)
-    val TextSecondary = Color(0xFF5A635D)
-    val TextMuted = Color(0xFF8A938C)
+    // Functional（收藏爱心/报错红保留，夜视下柔一档）
+    val Danger: Color get() = c(0xFFEF5A6F, 0xFFE06575, 0xFFF0717F)
+    val Warning: Color get() = c(0xFFE8B341, 0xFFD9A441, 0xFFE8B341)
+    val Info: Color get() = c(0xFF61AFEF, 0xFF7FA8C9, 0xFF7DD3FC)
 
-    val NavActiveBg = Color(0xFFE6F8EE)
-    val NavInactiveBg = Color(0xFFECEFEC)
+    val TextPrimary: Color get() = c(0xFF1A1D1B, 0xFFF3EAD9, 0xFFF2F7FA)
+    val TextSecondary: Color get() = c(0xFF5A635D, 0xFFC9BBA3, 0xFFB9CBDB)
+    val TextMuted: Color get() = c(0xFF8A938C, 0xFF9C8F7A, 0xFF8299AD)
 
-    val FocusBorder = Focus
-    val FocusFill = Color(0x1400C168)
+    val NavActiveBg: Color get() = c(0xFFE6F8EE, 0xFF3A2A16, 0xFF14404D)
+    val NavInactiveBg: Color get() = c(0xFFECEFEC, 0xFF2B2014, 0xFF1A2C44)
 
-    val LyricActive = BrandBright            // 深绿，区分「当前演唱行」vs「选中」
-    val LyricIdle = Color(0xFF8A938C)
+    val FocusBorder: Color get() = Focus
+    val FocusFill: Color get() = BrandPrimary.copy(alpha = 0.14f)
 
-    // QQ 风新增 token
-    val GreenSoft = Color(0xFFE6F8EE)
-    val GreenMid = Color(0xFFBFEEDA)
-    val Line = Color(0xFFE6EAE6)
-    val Yellow = Color(0xFFFFE45C)
+    val LyricActive: Color get() = BrandBright
+    val LyricIdle: Color get() = c(0xFF8A938C, 0xFF9C8F7A, 0xFF8299AD)
 
-    // Source tints (酷我/酷狗/QQ/网易/咪咕/本地) — from DesignSystem.swift
-    // 未改：平台标识色，在浅底上一样可读。
-    val SourceKw = Color(0xFFF26D4D)
-    val SourceKg = Color(0xFF1AB0F0)
-    val SourceTx = Color(0xFF33CC8C)
-    val SourceWy = Color(0xFFF24552)
-    val SourceMg = Color(0xFFF28A1A)
-    val SourceLocal = Color(0xFF8E8E93)
+    // 浅色绿软底 / 夜视琥珀软底（占位图、选中指示、头像底等）
+    val GreenSoft: Color get() = c(0xFFE6F8EE, 0xFF332612, 0xFF14384A)
+    val GreenMid: Color get() = c(0xFFBFEEDA, 0xFF4A371C, 0xFF1D5066)
+    val Line: Color get() = c(0xFFE6EAE6, 0xFF3D2E1D, 0xFF27435F)
+    val Yellow: Color get() = c(0xFFFFE45C, 0xFFE8C877, 0xFFFFE45C)
 
-    // Quality badge tints — 未改
-    val QualityHires = Color(0xFFD99E21)
-    val QualityLossless = Color(0xFF664DD9)
-    val QualityHq = Color(0xFF1A8C6B)
-    val QualitySq = Color(0xFF8E8E93)
+    /** 强调色底上的字/图标：浅色绿底用白字，琥珀/青蓝底用深色字（白字压浅强调色看不清）。 */
+    val OnAccent: Color get() = c(0xFFFFFFFF, 0xFF241708, 0xFF062A30)
+
+    // Source tints — 平台标识色，夜视下压柔，别在深底上扎眼
+    val SourceKw: Color get() = c(0xFFF26D4D, 0xFFE07A5F, 0xFFE07A5F)
+    val SourceKg: Color get() = c(0xFF1AB0F0, 0xFF5FA8C9, 0xFF4FC3E8)
+    val SourceTx: Color get() = c(0xFF33CC8C, 0xFF8FAE94, 0xFF5FD3A5)
+    val SourceWy: Color get() = c(0xFFF24552, 0xFFD96A6A, 0xFFE06A7A)
+    val SourceMg: Color get() = c(0xFFF28A1A, 0xFFD98E4A, 0xFFE8A04A)
+    val SourceLocal: Color get() = c(0xFF8E8E93, 0xFFA79B8A, 0xFF9DB4C6)
+
+    // Quality badge tints
+    val QualityHires: Color get() = c(0xFFD99E21, 0xFFD9A441, 0xFFE8C877)
+    val QualityLossless: Color get() = c(0xFF664DD9, 0xFF9A8AC9, 0xFF9A8AC9)
+    val QualityHq: Color get() = c(0xFF1A8C6B, 0xFF8FAE94, 0xFF5FD3A5)
+    val QualitySq: Color get() = c(0xFF8E8E93, 0xFFA79B8A, 0xFF9DB4C6)
 }

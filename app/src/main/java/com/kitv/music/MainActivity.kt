@@ -5,22 +5,63 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 import com.kitv.music.ui.RootScreen
 import com.kitv.music.ui.mobile.MobileRootScreen
 import com.kitv.music.ui.mobile.MobileTheme
 import com.kitv.music.ui.theme.AppColors
+import com.kitv.music.ui.theme.AppPalette
+import com.kitv.music.data.store.MobileThemeStyle
+import com.kitv.music.data.store.TvThemeStyle
 import com.kitv.music.ui.theme.WalkmanTvTheme
 import com.kitv.music.di.CrashDiagnostics
 
 class MainActivity : ComponentActivity() {
+    private var isMobileUi = false
+
+    /**
+     * 系统栏跟随主题（Yang 2026-12-22：顶栏白条没全屏）。
+     * 手机/平板：沉浸式，状态栏和导航栏透明，页面底色/海报延伸到栏下，
+     * 图标明暗按主题（夜视深底用浅图标，QQ绿浅色用深图标），切换主题立刻跟随。
+     * 电视：栏底色与页面深棕一致。
+     */
+    private fun applySystemBars() {
+        val night = AppColors.isDark
+        // 窗口底色跟主题走（切换主题时一起换，透明系统栏透出的也是新底色）。
+        window.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(AppColors.BgDeep.toArgb()),
+        )
+        if (isMobileUi) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        } else {
+            window.statusBarColor = AppColors.BgDeep.toArgb()
+            window.navigationBarColor = AppColors.BgDeep.toArgb()
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !night
+        controller.isAppearanceLightNavigationBars = !night
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内置诊断记录：抓未捕获的 Kotlin 层异常，连同页面/焦点/按键/播歌写进本机文件
@@ -36,7 +77,49 @@ class MainActivity : ComponentActivity() {
         // 手机 flavor（src/mobile/res/values/bools.xml）为 true → 触屏竖屏界面；
         // 电视版为 false → 原来的遥控界面。包名不同，两版可以共存。
         val isMobile = resources.getBoolean(R.bool.is_mobile)
+        isMobileUi = isMobile
+        // 配色首帧定版（Yang 2026-12-22 主题闪烁）：SettingsStore 构造时已同步
+        // 读盘，这里直接拿存的主题定 palette + 窗口底色 + 系统栏，全在 setContent
+        // 之前；下面 LaunchedEffect 拿到的第一份 settings 也是存的值，不会再先
+        // 琥珀金/QQ绿一帧再跳。设置页切换时 LaunchedEffect 跟着换、立刻生效。
+        val saved = App.container.settingsStore.settings.value
+        AppColors.palette = if (isMobile) {
+            when (saved.mobileTheme) {
+                MobileThemeStyle.DEEP_BLUE -> AppPalette.DEEP_BLUE
+                MobileThemeStyle.AMBER_NIGHT -> AppPalette.AMBER_NIGHT
+                MobileThemeStyle.QQ_LIGHT -> AppPalette.LIGHT_QQ
+            }
+        } else {
+            when (saved.tvTheme) {
+                TvThemeStyle.DEEP_BLUE -> AppPalette.DEEP_BLUE
+                TvThemeStyle.AMBER -> AppPalette.AMBER_NIGHT
+            }
+        }
+        // 窗口底色也换成主题底色：启动图/首帧之间、手机透明系统栏透出的都是
+        // 存的主题色，不闪浅色启动底。
+        window.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(AppColors.BgDeep.toArgb()),
+        )
+        applySystemBars()
         setContent {
+            run {
+                val settings by App.container.settingsStore.settings.collectAsState()
+                LaunchedEffect(settings.mobileTheme, settings.tvTheme) {
+                    AppColors.palette = if (isMobile) {
+                        when (settings.mobileTheme) {
+                            MobileThemeStyle.DEEP_BLUE -> AppPalette.DEEP_BLUE
+                            MobileThemeStyle.AMBER_NIGHT -> AppPalette.AMBER_NIGHT
+                            MobileThemeStyle.QQ_LIGHT -> AppPalette.LIGHT_QQ
+                        }
+                    } else {
+                        when (settings.tvTheme) {
+                            TvThemeStyle.DEEP_BLUE -> AppPalette.DEEP_BLUE
+                            TvThemeStyle.AMBER -> AppPalette.AMBER_NIGHT
+                        }
+                    }
+                    applySystemBars()
+                }
+            }
             // Keep the screen awake while audio/video is playing.
             val playing = App.container.playbackController.state.collectAsState().value.isPlaying
             LaunchedEffect(playing) {
@@ -65,13 +148,34 @@ class MainActivity : ComponentActivity() {
                 }
                 App.container.playbackController.startConnection()
             }
-            if (isMobile) {
-                MobileTheme {
-                    MobileRootScreen(modifier = Modifier.fillMaxSize().background(AppColors.BgDeep))
+            Box(Modifier.fillMaxSize().background(AppColors.BgDeep)) {
+                if (isMobile) {
+                    MobileTheme {
+                        MobileRootScreen(modifier = Modifier.fillMaxSize().background(AppColors.BgDeep))
+                    }
+                } else {
+                    WalkmanTvTheme {
+                        RootScreen(modifier = Modifier.fillMaxSize().background(AppColors.BgDeep))
+                    }
                 }
-            } else {
-                WalkmanTvTheme {
-                    RootScreen(modifier = Modifier.fillMaxSize().background(AppColors.BgDeep))
+                // 激光线条启动图（Yang 2026-12-22 定版，手机竖屏同款）：第一帧就按
+                // 存的主题显示对应图（palette 上面已同步定版，不闪白不闪旧色），
+                // 停约 1.1 秒淡出进首页。电视横图/手机竖图同名资源 flavor 覆盖。
+                var showSplash by remember { mutableStateOf(true) }
+                LaunchedEffect(Unit) { delay(1100); showSplash = false }
+                if (showSplash) {
+                    Image(
+                        painter = painterResource(
+                            when (AppColors.palette) {
+                                AppPalette.DEEP_BLUE -> R.drawable.splash_laser_deepblue
+                                AppPalette.AMBER_NIGHT -> R.drawable.splash_laser_amber
+                                AppPalette.LIGHT_QQ -> R.drawable.splash_laser_green
+                            },
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
                 }
             }
         }

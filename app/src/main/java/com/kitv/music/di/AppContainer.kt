@@ -200,6 +200,14 @@ class AppContainer(val appContext: Context) {
                 lyricsFetcherProvider = { lyricsFetcher },
                 audioSpecProbeProvider = { com.kitv.music.playback.AudioSpecProbe(httpClient) },
             )
+            // MV 持续模式切歌时找下一首的 MV（找不到回 null，MV 页内海报占位播音频）。
+            // 车载真封面：走手机海报兜底链取图（酷我 picURL 为空也能跨源找到）。
+            playbackController.posterUrlResolver = { track ->
+                com.kitv.music.ui.mobile.PosterResolver.resolve(track)
+            }
+            playbackController.mvUrlResolver = { track ->
+                runCatching { mvResolver.getMvUrl(track)?.bestUrl() }.getOrNull()
+            }
             playbackController.onTrackStarted = { track ->
                 appScope.launch { libraryStore.recordHistory(track) }
             }
@@ -380,6 +388,7 @@ class AppContainer(val appContext: Context) {
                 playbackController.setAudioOffloadEnabled(s.audioOffloadEnabled && !s.forceSoftwareDecoding)
                 playbackController.forceSoftwareDecoding = s.forceSoftwareDecoding
                 playbackController.gainEnabled = s.gainEnabled
+                playbackController.carLyricsEnabled = s.carLyricsEnabled
                 downloadStore.configuredRoot = s.customDownloadDir?.let { java.io.File(it) }
                 downloadStore.downloadTreeUri = s.customDownloadTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
                 // 第二十六轮：sourceManager / downloadCoordinator 的初始化（OkHttp、

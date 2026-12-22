@@ -146,7 +146,7 @@ fun SingerBrowseView(
                     label = { Text(r.label, fontSize = 13.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = AppColors.BrandPrimary,
-                        selectedLabelColor = androidx.compose.ui.graphics.Color.White,
+                        selectedLabelColor = AppColors.OnAccent,
                     ),
                 )
             }

@@ -129,7 +129,7 @@ fun MobileSyncScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
+                    .background(AppColors.BgPanel)
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -146,7 +146,7 @@ fun MobileSyncScreen(
                     Image(
                         bitmap = qrBitmap!!.asImageBitmap(),
                         contentDescription = "同步二维码",
-                        modifier = Modifier.size(200.dp).background(Color.White),
+                        modifier = Modifier.size(200.dp).background(Color.White) /* QR 码必须白底，夜视也不改 */,
                     )
                 } else {
                     Text("二维码生成中…（需连上 WiFi）", fontSize = 13.sp, color = AppColors.TextMuted)
@@ -270,7 +270,7 @@ fun MobileSyncScreen(
                         label = { Text(dir.label, fontSize = 13.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AppColors.BrandPrimary,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = AppColors.OnAccent,
                         ),
                         modifier = Modifier.padding(end = 8.dp),
                     )
@@ -284,7 +284,7 @@ fun MobileSyncScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (controller.busy) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp))
+                    CircularProgressIndicator(color = AppColors.OnAccent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(if (controller.busy) "同步中…" else "开始同步", fontSize = 15.sp)

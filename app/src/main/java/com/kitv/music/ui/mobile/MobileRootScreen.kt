@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,7 +72,7 @@ private enum class MobileTab(val label: String, val icon: ImageVector) {
 /**
  * 手机版根界面：底部导航（首页 / 搜索 / 曲库 / 我的）+ 迷你播放条；
  * 播放页、歌单详情、同步页盖在上面。平板横屏（宽 ≥600dp）时左边导航栏、
- * 中间内容、右边播放页三栏并排，不只是手机竖屏放大。
+ * 中间内容两栏，播放页整屏覆盖，不只是手机竖屏放大。
  * 播歌 / 音源 / 增益 / 备份 / 接着上次听 / 防闪退全部复用电视版那套核心，只重做了 UI 层。
  */
 @Composable
@@ -118,10 +121,10 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
         if (wide) {
             // 宽屏以前没有迷你播放条：播放页在右侧栏里，关掉就找不到正在播的歌。
             // 底部常驻一条（播放页开着时不用它，关掉就一直在），点它回播放页。
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 NavigationRail(
-                    containerColor = Color.White,
+                    containerColor = AppColors.BgPanel,
                     header = {
                         Box(
                             modifier = Modifier
@@ -130,7 +133,7 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
                                 .background(AppColors.BrandPrimary),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("K", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text("K", color = AppColors.OnAccent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.height(16.dp))
                     },
@@ -145,6 +148,8 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
                                 selectedIconColor = AppColors.BrandPrimary,
                                 selectedTextColor = AppColors.BrandPrimary,
                                 indicatorColor = AppColors.GreenSoft,
+                                unselectedIconColor = AppColors.TextMuted,
+                                unselectedTextColor = AppColors.TextMuted,
                             ),
                         )
                     }
@@ -153,22 +158,19 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
                 Box(Modifier.weight(1f)) {
                     TabContent(tab, { tab = it }, openPlayer, playAndOpen, { songlist = it }, { board = it }, { showSync = true })
                 }
-                if (showPlayer) {
-                    VerticalDivider()
-                    Box(Modifier.weight(1f).background(AppColors.BgDeep)) {
-                        MobilePlayerScreen(onClose = { showPlayer = false })
-                    }
-                }
             }
             if (!showPlayer) MiniPlayerBar(onOpenPlayer = openPlayer)
             }
         } else {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    TabContent(tab, { tab = it }, openPlayer, playAndOpen, { songlist = it }, { board = it }, { showSync = true })
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                // 平板竖屏限宽居中，列表不被拉满整屏；手机宽度不受影响。
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 900.dp).fillMaxWidth()) {
+                        TabContent(tab, { tab = it }, openPlayer, playAndOpen, { songlist = it }, { board = it }, { showSync = true })
+                    }
                 }
                 MiniPlayerBar(onOpenPlayer = openPlayer)
-                NavigationBar(containerColor = Color.White) {
+                NavigationBar(containerColor = AppColors.BgPanel) {
                     MobileTab.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t,
@@ -179,23 +181,28 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
                                 selectedIconColor = AppColors.BrandPrimary,
                                 selectedTextColor = AppColors.BrandPrimary,
                                 indicatorColor = AppColors.GreenSoft,
+                                unselectedIconColor = AppColors.TextMuted,
+                                unselectedTextColor = AppColors.TextMuted,
                             ),
                         )
                     }
                 }
             }
-            if (showPlayer) {
-                MobilePlayerScreen(
-                    onClose = { showPlayer = false },
-                    modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
-                )
-            }
+        }
+
+        // 播放页整屏覆盖：手机/平板竖屏、平板横屏点进来都是整屏海报，
+        // 返回关掉回三栏/列表。横屏不再挤在右栏。
+        if (showPlayer) {
+            MobilePlayerScreen(
+                onClose = { showPlayer = false },
+                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
+            )
         }
 
         if (showSync) {
             MobileSyncScreen(
                 onClose = { showSync = false },
-                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
+                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep).statusBarsPadding().navigationBarsPadding(),
             )
         }
         if (songlist != null || board != null) {
@@ -204,7 +211,7 @@ fun MobileRootScreen(modifier: Modifier = Modifier) {
                 board = board,
                 onClose = { songlist = null; board = null },
                 onPlay = playAndOpen,
-                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep),
+                modifier = Modifier.fillMaxSize().background(AppColors.BgDeep).statusBarsPadding().navigationBarsPadding(),
             )
         }
     }
@@ -249,12 +256,12 @@ private fun MiniPlayerBar(onOpenPlayer: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.White)
+            .background(AppColors.BgPanel)
             .clickable(onClick = onOpenPlayer)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(track.picURL, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+        CoverImage(rememberPosterUrl(track), Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(

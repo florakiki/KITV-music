@@ -40,27 +40,27 @@ val mixedBoards: List<MixedBoard> = listOf(
     MixedBoard(
         MixedKind.NEW, "新歌推荐", "最新上架",
         mapOf(SourceID.TX to "27", SourceID.WY to "3779629", SourceID.KW to "17"),
-        0xFF3E7BFA, 0xFF5B5BD6,
+        0xFF4A5D7E, 0xFF3E4A6B,
     ),
     MixedBoard(
         MixedKind.RISING, "飙升榜", "上升最快",
         mapOf(SourceID.TX to "62", SourceID.WY to "19723756", SourceID.KW to "93", SourceID.KG to "6666"),
-        0xFFFF5E62, 0xFFFF9966,
+        0xFFB05A4A, 0xFFC47A52,
     ),
     MixedBoard(
         MixedKind.HOT, "热歌榜", "大家都在听",
         mapOf(SourceID.TX to "26", SourceID.WY to "3778678", SourceID.KW to "16", SourceID.KG to "8888"),
-        0xFF8E2DE2, 0xFF4A00E0,
+        0xFF5E4A7A, 0xFF43355C,
     ),
     MixedBoard(
         MixedKind.NETWORK, "网络热歌", "短视频神曲",
         mapOf(SourceID.TX to "28", SourceID.KG to "52144", SourceID.KW to "158"),
-        0xFF00B4DB, 0xFF0083B0,
+        0xFF3E6B7A, 0xFF2F5563,
     ),
     MixedBoard(
         MixedKind.CHINESE, "华语榜", "华语流行",
         mapOf(SourceID.TX to "5", SourceID.KG to "31308", SourceID.KW to "104"),
-        0xFFF7971E, 0xFFFFD200,
+        0xFFB07A3A, 0xFFC9A24A,
     ),
     MixedBoard(
         MixedKind.WESTERN, "欧美榜", "欧美金曲",
@@ -70,7 +70,7 @@ val mixedBoards: List<MixedBoard> = listOf(
     MixedBoard(
         MixedKind.GUOFENG, "国风热歌", "国风古韵",
         mapOf(SourceID.TX to "65", SourceID.KG to "33161", SourceID.KW to "278"),
-        0xFF134E5E, 0xFF71B280,
+        0xFF33524A, 0xFF4A6B52,
     ),
     MixedBoard(
         MixedKind.FILM, "影视金曲", "影视原声",
@@ -85,17 +85,17 @@ val mixedBoards: List<MixedBoard> = listOf(
     MixedBoard(
         MixedKind.DJ, "DJ热歌", "电音舞曲",
         mapOf(SourceID.TX to "63", SourceID.KG to "33160", SourceID.KW to "242"),
-        0xFFFC466B, 0xFF3F5EFB,
+        0xFF8A4A5E, 0xFF4A4A7A,
     ),
     MixedBoard(
         MixedKind.KOREAN, "韩语榜", "K-POP",
         mapOf(SourceID.TX to "16", SourceID.KG to "31311", SourceID.KW to "184"),
-        0xFFFF9A9E, 0xFFFECFEF,
+        0xFFA87A7E, 0xFF8A6B74,
     ),
     MixedBoard(
         MixedKind.JAPANESE, "日语榜", "J-POP",
         mapOf(SourceID.TX to "17", SourceID.KG to "31312", SourceID.KW to "183"),
-        0xFF89F7FE, 0xFF66A6FF,
+        0xFF5E7A8A, 0xFF4A6478,
     ),
     MixedBoard(
         MixedKind.CLASSIC, "经典怀旧", "老歌金曲",
@@ -106,14 +106,14 @@ val mixedBoards: List<MixedBoard> = listOf(
 
 /** 非榜单卡的渐变底色（封面拉不到时用），与榜单卡同理每张不同。 */
 fun mixedKindColors(kind: MixedKind): Pair<Long, Long> = when (kind) {
-    MixedKind.GUESS -> 0xFF00C168L to 0xFF00A656L
-    MixedKind.DAILY30 -> 0xFFFF8A3DL to 0xFFFF5E3AL
-    MixedKind.PLAYLIST -> 0xFF11998EL to 0xFF38EF7DL
-    MixedKind.SINGERS -> 0xFF614385L to 0xFF516395L
-    MixedKind.ALBUM -> 0xFFDA22FFL to 0xFF9733EEL
+    MixedKind.GUESS -> 0xFF8A5E2AL to 0xFF6B4520L
+    MixedKind.DAILY30 -> 0xFFB06A3AL to 0xFF8A4A2AL
+    MixedKind.PLAYLIST -> 0xFF3E6B5EL to 0xFF2F5247L
+    MixedKind.SINGERS -> 0xFF5E4A6BL to 0xFF47536BL
+    MixedKind.ALBUM -> 0xFF7A4A6BL to 0xFF5C3552L
     else -> mixedBoards.firstOrNull { it.kind == kind }
         ?.let { it.colorStart to it.colorEnd }
-        ?: (0xFF00C168L to 0xFF00A656L)
+        ?: (0xFF8A5E2AL to 0xFF6B4520L)
 }
 
 /**

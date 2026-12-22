@@ -1,27 +1,48 @@
 package com.kitv.music.ui.theme
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.ColorScheme
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Typography
-import androidx.tv.material3.lightColorScheme
+import androidx.tv.material3.darkColorScheme
 
-// QQ 音乐风浅色主题（florakiki fork 改版，见 README“Fork 说明”）。
-private val WalkmanColorScheme: ColorScheme = lightColorScheme(
-    primary = AppColors.AccentGreen,
-    onPrimary = Color.White,
-    secondary = AppColors.AccentGreen,
-    background = AppColors.BgDeep,
-    onBackground = AppColors.TextPrimary,
-    surface = AppColors.BgPanel,
-    onSurface = AppColors.TextPrimary,
-    surfaceVariant = AppColors.CardElevated,
-    onSurfaceVariant = AppColors.TextSecondary,
-    border = AppColors.FocusBorder,
-)
+// 电视整套琥珀金夜视（Yang 2026-12-21）：深棕底、米白字、柔和琥珀金焦点/选中。
+// scheme 在组合里按 AppColors token 现建，token 换值这里跟着换。
+@Composable
+fun WalkmanTvTheme(content: @Composable () -> Unit) {
+    val scheme = darkColorScheme(
+        primary = AppColors.AccentGreen,
+        onPrimary = AppColors.OnAccent,
+        secondary = AppColors.AccentGreen,
+        onSecondary = AppColors.OnAccent,
+        background = AppColors.BgDeep,
+        onBackground = AppColors.TextPrimary,
+        surface = AppColors.BgPanel,
+        onSurface = AppColors.TextPrimary,
+        surfaceVariant = AppColors.CardElevated,
+        onSurfaceVariant = AppColors.TextSecondary,
+        border = AppColors.FocusBorder,
+        primaryContainer = AppColors.GreenSoft,
+        onPrimaryContainer = AppColors.TextPrimary,
+        secondaryContainer = AppColors.GreenSoft,
+        onSecondaryContainer = AppColors.TextPrimary,
+        tertiary = AppColors.BrandBright,
+        onTertiary = AppColors.OnAccent,
+        tertiaryContainer = AppColors.GreenSoft,
+        onTertiaryContainer = AppColors.TextPrimary,
+        surfaceTint = AppColors.BrandPrimary,
+        inverseSurface = AppColors.TextPrimary,
+        inverseOnSurface = AppColors.BgDeep,
+        inversePrimary = AppColors.BrandBright,
+        error = AppColors.Danger,
+    )
+    MaterialTheme(
+        colorScheme = scheme,
+        typography = WalkmanTypography,
+        content = content,
+    )
+}
 
 /** Spacing / radius tokens (mirrors DS.Spacing / DS.Radius). */
 object Dimens {
@@ -36,15 +57,6 @@ object Dimens {
     val radiusMedium = 12.dp
     val radiusLarge = 18.dp
     val radiusXLarge = 28.dp
-}
-
-@Composable
-fun WalkmanTvTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = WalkmanColorScheme,
-        typography = WalkmanTypography,
-        content = content,
-    )
 }
 
 private val WalkmanTypography = Typography().let { base ->

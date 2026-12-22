@@ -9,4 +9,4 @@
     app:surface_type="texture_view"
     app:show_next_button="false"
     app:show_previous_button="false"
-    app:use_controller="true" />
+    app:use_controller="false" />

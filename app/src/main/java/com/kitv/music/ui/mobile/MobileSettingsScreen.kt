@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.kitv.music.data.model.Quality
 import com.kitv.music.data.model.UserScript
 import com.kitv.music.data.store.LyricSize
+import com.kitv.music.data.store.MobileThemeStyle
 import com.kitv.music.playback.update.UpdateState
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.theme.AppColors
@@ -139,6 +140,24 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
             Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
             Spacer(Modifier.height(12.dp))
 
+            SettingSection("外观") {
+                FlowRow {
+                    MobileThemeStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = settings.mobileTheme == style,
+                            onClick = { scope.launch { appContainer.settingsStore.update { it.copy(mobileTheme = style) } } },
+                            label = { Text(style.label, fontSize = 13.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AppColors.BrandPrimary,
+                                selectedLabelColor = AppColors.OnAccent,
+                            ),
+                            modifier = Modifier.padding(end = 8.dp, bottom = 8.dp),
+                        )
+                    }
+                }
+                Text("琥珀金夜视：深棕底、米白字，播放页海报全屏。深蓝青：深蓝底、青蓝点缀，播放页海报圆角卡加光晕，顶栏带 K logo。整套颜色跟随切换。", fontSize = 12.sp, color = AppColors.TextMuted)
+            }
+
             SettingSection("播放音质") {
                 FlowRow {
                     Quality.orderedHighToLow.reversed().forEach { q ->
@@ -148,7 +167,7 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
                             label = { Text(q.displayName, fontSize = 13.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AppColors.BrandPrimary,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = AppColors.OnAccent,
                             ),
                             modifier = Modifier.padding(end = 8.dp, bottom = 8.dp),
                         )
@@ -172,6 +191,10 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
             }
 
             SettingSection("歌词") {
+                SwitchRow("车载歌词（蓝牙车机第三行显示歌词）", settings.carLyricsEnabled) {
+                    scope.launch { appContainer.settingsStore.update { it.copy(carLyricsEnabled = !it.carLyricsEnabled) } }
+                }
+                Text("默认开：唱到哪句，车机专辑那一行就显示哪句，歌名歌手不变；关掉恢复显示专辑名。", fontSize = 12.sp, color = AppColors.TextMuted)
                 SwitchRow("显示歌词翻译", settings.showLyricTranslation) {
                     scope.launch { appContainer.settingsStore.update { it.copy(showLyricTranslation = !it.showLyricTranslation) } }
                 }
@@ -183,7 +206,7 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
                             label = { Text(size.label, fontSize = 13.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AppColors.BrandPrimary,
-                                selectedLabelColor = Color.White,
+                                selectedLabelColor = AppColors.OnAccent,
                             ),
                             modifier = Modifier.padding(end = 8.dp, bottom = 8.dp),
                         )
@@ -227,7 +250,7 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
                         focusedTextColor = AppColors.TextPrimary,
                         unfocusedTextColor = AppColors.TextPrimary,
                         focusedBorderColor = AppColors.BrandPrimary,
-                        unfocusedBorderColor = AppColors.Card,
+                        unfocusedBorderColor = AppColors.Line,
                         cursorColor = AppColors.BrandPrimary,
                     ),
                 )

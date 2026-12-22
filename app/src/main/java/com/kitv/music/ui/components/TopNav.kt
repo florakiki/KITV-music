@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,9 +56,11 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.kitv.music.R
 import com.kitv.music.ui.NavSection
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.theme.AppColors
+import com.kitv.music.ui.theme.AppPalette
 
 /**
  * Top navigation bar — brand on left, six nav items centered (4 sections + search + settings),
@@ -119,11 +123,12 @@ fun TopNav(
 @Composable
 private fun Brand(modifier: Modifier = Modifier) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = Icons.Outlined.MusicNote,
+        // 顶栏 logo 恢复以前的音符K（Yang 2026-12-22 定）：三套主题都用原
+        // 图标抠出的音符K，无框直接放，不再按主题换方形K。
+        Image(
+            painter = painterResource(R.drawable.logo_k_note),
             contentDescription = null,
-            tint = AppColors.AccentGreen,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(30.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(
@@ -227,7 +232,7 @@ private fun NavItemIconOnly(
 
 /**
  * 顶栏右上角发光胶囊播放器（2026-11-27，Yang 定第 4 个设计）：
- * 浅绿胶囊 + 绿色光晕边框，跳动绿点表示正在播，歌名 + 进度条 + 时间；点它进播放页。
+ * 浅绿胶囊 + 绿色光晕边框，跳动琥珀点表示正在播，歌名 + 进度条 + 时间；点它进播放页。
  * 没歌时不显示。进度 / 时间直接读播放器状态（只让胶囊自己每秒重组，不牵连整个顶栏）。
  */
 @Composable
@@ -241,7 +246,7 @@ private fun GlowCapsule(
     val positionMs = state.positionMs
     val durationMs = state.durationMs
     val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    // 跳动绿点：播着时透明度来回呼吸（只在播着时跑动画），暂停时定格半亮。
+    // 跳动琥珀点：播着时透明度来回呼吸（只在播着时跑动画），暂停时定格半亮。
     val dotAlpha = remember { Animatable(0.5f) }
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
@@ -267,7 +272,7 @@ private fun GlowCapsule(
             .onFocusChanged { focused = it.isFocused },
         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape = capsuleShape),
         colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
-            containerColor = Color(0xFFE2F3E5),
+            containerColor = AppColors.NavActiveBg,
             focusedContainerColor = AppColors.AccentGreen,
             pressedContainerColor = AppColors.AccentGreen,
             contentColor = AppColors.TextPrimary,
@@ -285,7 +290,7 @@ private fun GlowCapsule(
         // 盖住 logo 和 tab（第二十二轮把进度条从定宽 230.dp 改成 fillMaxWidth 后出的回归）。
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp).width(IntrinsicSize.Max)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 跳动绿点：外圈光晕 + 实心点。
+                // 跳动琥珀点：外圈光晕 + 实心点。
                 Box(
                     modifier = Modifier.size(16.dp),
                     contentAlignment = Alignment.Center,
@@ -322,7 +327,7 @@ private fun GlowCapsule(
             }
             Spacer(Modifier.height(5.dp))
             // 进度条：宽度跟上面标题行走满（fillMaxWidth），两端正好接上标题行左右边，
-            // 不定宽、不超不短，线不断、不错位。聚焦时白底白条，不聚焦时淡绿底绿条。
+            // 不定宽、不超不短，线不断、不错位。聚焦时浅底浅条，不聚焦时淡琥珀底琥珀条。
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
