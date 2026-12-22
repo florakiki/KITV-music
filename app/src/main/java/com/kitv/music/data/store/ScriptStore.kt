@@ -22,96 +22,68 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private val _scripts = MutableStateFlow<List<UserScript>>(emptyList())
     val scripts: StateFlow<List<UserScript>> = _scripts.asStateFlow()
 
-    /** Load persisted scripts and start the enabled ones. On the very first launch
-     *  (no persisted scripts file yet) the bundled Ki.js is seeded as a built-in
-     *  source so the app plays out of the box; it can still be disabled / removed
-     *  in Settings like any imported source and is never re-seeded afterwards.
-     *  Users with an existing scripts file are untouched.
+    /** Load persisted scripts and start the enabled ones.
      *
-     *  Debug-only: the bundled source lives in src/debug/assets and is seeded only
-     *  on debuggable (debug) builds — release builds ship no
-     *  source and never auto-import; release users import sources manually.
-     *  The bundled file is KITV-AES encrypted (see [KitvAes]); it is decrypted in
-     *  memory here and the plaintext is never written back to disk. */
+     *  Debug-only bundled dual source (2026-12-22, TT 拍板): 主源栖弦 + 备源星尘，
+     *  脚本在 src/debug/assets/script/{Qixian,Xingchen}.js（KITV-AES 加密，内存解密、
+     *  明文不写回磁盘），release 包里没有、也不自动导入，正式版用户自己手动导源。
+     *  首次启动或老用户升级时种一次（marker 文件记着，种过不再补）：双源排在列表
+     *  最前面，SourceManager 按列表顺序逐个试、主源取流失败自动切备源；旧内置
+     *  Ki.js（author "hello world" / "KITV | 安妮 | 星海"）在迁移时移除；用户自己
+     *  粘贴导入的源一律不动——同名同作者的已有副本原样保留（含启用状态），
+     *  不被包内版覆盖。之后用户删掉/禁用双源也不会被重新种回来。 */
     suspend fun loadAll() {
-        val scriptsFile = File(context.filesDir, "scripts.json")
         val list = withContext(Dispatchers.IO) { store.load() }
         _scripts.value = list
-        if (!scriptsFile.exists()) {
-            // 内置源只进 debug 测试版：Ki.js 在 src/debug/assets 下，release 包里没有这个
-            // 文件；这里再用 debuggable 门住（debug 版默认 debuggable，release 不是），
-            // release 即使有残留也不会自动导入。正式版用户自己手动导源
-            // （import() 不受影响，明文源照常能导）。不用 BuildConfig：本项目没开
-            // buildConfig 生成（见 UpdateManager 的注释）。
-            val debuggable = (context.applicationInfo.flags and
-                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            if (debuggable) {
-                runCatching {
-                    val raw = context.assets.open("script/Ki.js").bufferedReader().use { it.readText() }
-                    // 加密版（KITV-AES: 开头）在内存里解出来再导入；明文按原样走。解密后的
-                    // 明文只留在内存，不写回磁盘。
-                    import(KitvAes.decryptIfPrefixed(raw))
-                }.onFailure { android.util.Log.w("ScriptStore", "bundled Ki.js seed failed", it) }
+        val debuggable = (context.applicationInfo.flags and
+            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val marker = File(context.filesDir, BUNDLED_DUAL_MARKER)
+        val effective = if (debuggable && !marker.exists()) {
+            runCatching { ensureBundledDual(list, marker) }.getOrElse {
+                android.util.Log.w("ScriptStore", "bundled dual-source seed failed", it)
+                list
             }
-            return
-        }
-        // 已有 scripts.json：包里带的内置源可能比已存的上一版新（电视上次启动种的是旧版），
-        // 见 upgradeBundledIfNeeded。升级失败时返回原列表，旧版不动。
-        val effective = runCatching { upgradeBundledIfNeeded(list) }.getOrElse {
-            android.util.Log.w("ScriptStore", "bundled Ki.js upgrade failed", it)
+        } else {
             list
         }
         effective.filter { it.enabled }.forEach { sourceManager.load(it) }
     }
 
-    /**
-     * 内置源升级：包里带的 Ki.js（src/debug/assets，下个版本换了新脚本）比已存的上一版
-     * 新时，把已存的上一版内置源换成包里新版。只认上一版内置源（@author 是 hello world
-     * 或 "KITV | 安妮 | 星海" 的那个），别的用户脚本一律不动；用户自己删掉内置源后不再补种。
-     *
-     * 换法：新版沿用旧 id（SourceManager 按 id 去重，位置、启用状态都原地不动），
-     * 先验证新版能加载（QuickJS 里跑起来、拿到 capabilities），成功了再换；
-     * 旧版原来是启用状态才进 runtime，原来是禁用就不进，只换列表里的记录。
-     * 新版和已存的一样（已经升过了）就不动。返回升级后的有效列表。
-     */
-    private suspend fun upgradeBundledIfNeeded(list: List<UserScript>): List<UserScript> {
-        // 第十八轮：内置源的 author 早就不是 "hello world" 了（现在是 "KITV | 安妮 | 星海"），
-        // 只认 "hello world" 的话升级永远匹配不到，包里换了新 Ki.js 电视上也还是旧版在跑。
-        // 两个都认（老的是 "hello world"，现在的是 "KITV | 安妮 | 星海"）。
-        val old = list.firstOrNull {
-            it.author == "hello world" || it.author == "KITV | 安妮 | 星海"
-        } ?: return list
-        // 内置源只进 debug 测试版：和上面首次种源同一道门，release 包里没有这个文件。
-        val debuggable = (context.applicationInfo.flags and
-            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (!debuggable) return list
-        val raw = context.assets.open("script/Ki.js").bufferedReader().use { it.readText() }
-        val bundled = KitvAes.decryptIfPrefixed(raw)
-        if (bundled == old.rawScript) return list // 已经是最新，不动
-        val meta = parseHeader(bundled)
-        val upgraded = UserScript(
-            id = old.id, // 沿用旧 id：位置、启用状态都原地不动
-            name = meta["name"] ?: "未命名脚本",
-            description = meta["description"] ?: "",
-            version = meta["version"] ?: "",
-            author = meta["author"] ?: "",
-            homepage = meta["homepage"] ?: "",
-            rawScript = bundled,
-            enabled = old.enabled,
-        )
-        if (old.enabled) {
-            // 先验证新版能加载，成功了再换；失败留着旧版不动（loadAll 随后会按原列表加载旧版）。
-            // load() 按 id 先过滤再加：成功时旧 runtime 已被新版顶掉，不用再卸。
-            val result = sourceManager.load(upgraded)
-            if (result.isFailure) {
-                android.util.Log.w("ScriptStore", "bundled Ki.js upgrade load failed, keeping old")
-                return list
-            }
+    /** 种内置双源（只跑一次，见 [loadAll]）：栖弦在前、星尘在后，其余用户源
+     *  按原顺序跟在后面；旧内置 Ki.js 移除。落盘成功后才写 marker，
+     *  中途失败下次启动重试（本函数幂等）。 */
+    private suspend fun ensureBundledDual(list: List<UserScript>, marker: File): List<UserScript> {
+        val bundled = BUNDLED_ASSETS.map { path ->
+            val raw = context.assets.open(path).bufferedReader().use { it.readText() }
+            val text = KitvAes.decryptIfPrefixed(raw)
+            val meta = parseHeader(text)
+            UserScript(
+                name = meta["name"] ?: "未命名脚本",
+                description = meta["description"] ?: "",
+                version = meta["version"] ?: "",
+                author = meta["author"] ?: "",
+                homepage = meta["homepage"] ?: "",
+                rawScript = text,
+                enabled = true,
+            )
         }
-        val updated = list.map { if (it.id == old.id) upgraded else it }
+        val bundledKeys = bundled.map { it.name to it.author }.toSet()
+        // 用户自己导过的同名同作者副本原样保留，不覆盖、不改启用状态。
+        val existing = list.filter { (it.name to it.author) in bundledKeys }
+            .associateBy { it.name to it.author }
+        val front = bundled.map { existing[it.name to it.author] ?: it }
+        val others = list.filter {
+            it.author != "hello world" && it.author != "KITV | 安妮 | 星海" &&
+                (it.name to it.author) !in bundledKeys
+        }
+        val updated = front + others
         _scripts.value = updated
         persist()
-        android.util.Log.i("ScriptStore", "bundled Ki.js upgraded: ${old.name} -> ${upgraded.name}")
+        withContext(Dispatchers.IO) { marker.writeText("1") }
+        android.util.Log.i(
+            "ScriptStore",
+            "bundled dual source seeded: ${front.joinToString { it.name }}",
+        )
         return updated
     }
 
@@ -177,6 +149,12 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private suspend fun persist() = withContext(Dispatchers.IO) { store.save(_scripts.value) }
 
     companion object {
+        /** 内置双源脚本（顺序即优先级：栖弦主源、星尘备源），只在 debug 包里。 */
+        private val BUNDLED_ASSETS = listOf("script/Qixian.js", "script/Xingchen.js")
+
+        /** 双源已种过的标记文件；以后换内置源时改名触发重新迁移。 */
+        private const val BUNDLED_DUAL_MARKER = "bundled-dual-v1.done"
+
         private val headerBlock = Regex("""/\*[\s\S]*?\*/""")
         private val tagLine = Regex("""@(\w+)\s+(.+)""")
 
