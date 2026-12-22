@@ -24,23 +24,24 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
 
     /** Load persisted scripts and start the enabled ones.
      *
-     *  Debug-only bundled dual source (2026-12-22, TT 拍板): 主源栖弦 + 备源星尘，
-     *  脚本在 src/debug/assets/script/{Qixian,Xingchen}.js（KITV-AES 加密，内存解密、
-     *  明文不写回磁盘），release 包里没有、也不自动导入，正式版用户自己手动导源。
-     *  首次启动或老用户升级时种一次（marker 文件记着，种过不再补）：双源排在列表
-     *  最前面，SourceManager 按列表顺序逐个试、主源取流失败自动切备源；旧内置
-     *  Ki.js（author "hello world" / "KITV | 安妮 | 星海"）在迁移时移除；用户自己
-     *  粘贴导入的源一律不动——同名同作者的已有副本原样保留（含启用状态），
-     *  不被包内版覆盖。之后用户删掉/禁用双源也不会被重新种回来。 */
+     *  Debug-only bundled Ki.js (2026-12-22, TT 拍板「我就用ki.js」): 单文件合成源，
+     *  内部栖弦主源 + 星尘备源、取流失败自动切换，脚本在
+     *  src/debug/assets/script/Ki.js（KITV-AES 加密，内存解密、明文不写回磁盘），
+     *  release 包里没有、也不自动导入，正式版用户自己手动导源。
+     *  首次启动或老用户升级时种一次（marker 文件记着，种过不再补）：Ki 排在列表
+     *  最前面；旧内置 Ki.js（author "hello world" / "KITV | 安妮 | 星海"）与上一版
+     *  种的栖弦/星尘双文件（按明文 sha256 精确匹配）在迁移时移除；用户自己粘贴
+     *  导入的源一律不动——同名同作者的已有副本原样保留（含启用状态），不被包内版
+     *  覆盖。之后用户删掉/禁用 Ki 也不会被重新种回来。 */
     suspend fun loadAll() {
         val list = withContext(Dispatchers.IO) { store.load() }
         _scripts.value = list
         val debuggable = (context.applicationInfo.flags and
             android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val marker = File(context.filesDir, BUNDLED_DUAL_MARKER)
+        val marker = File(context.filesDir, BUNDLED_KI_MARKER)
         val effective = if (debuggable && !marker.exists()) {
-            runCatching { ensureBundledDual(list, marker) }.getOrElse {
-                android.util.Log.w("ScriptStore", "bundled dual-source seed failed", it)
+            runCatching { ensureBundledKi(list, marker) }.getOrElse {
+                android.util.Log.w("ScriptStore", "bundled Ki seed failed", it)
                 list
             }
         } else {
@@ -49,10 +50,10 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
         effective.filter { it.enabled }.forEach { sourceManager.load(it) }
     }
 
-    /** 种内置双源（只跑一次，见 [loadAll]）：栖弦在前、星尘在后，其余用户源
-     *  按原顺序跟在后面；旧内置 Ki.js 移除。落盘成功后才写 marker，
+    /** 种内置 Ki.js（只跑一次，见 [loadAll]）：Ki 在最前，其余用户源按原顺序
+     *  跟在后面；旧内置 Ki.js 与上一版双文件移除。落盘成功后才写 marker，
      *  中途失败下次启动重试（本函数幂等）。 */
-    private suspend fun ensureBundledDual(list: List<UserScript>, marker: File): List<UserScript> {
+    private suspend fun ensureBundledKi(list: List<UserScript>, marker: File): List<UserScript> {
         val bundled = BUNDLED_ASSETS.map { path ->
             val raw = context.assets.open(path).bufferedReader().use { it.readText() }
             val text = KitvAes.decryptIfPrefixed(raw)
@@ -74,6 +75,7 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
         val front = bundled.map { existing[it.name to it.author] ?: it }
         val others = list.filter {
             it.author != "hello world" && it.author != "KITV | 安妮 | 星海" &&
+                sha256(it.rawScript) !in LEGACY_DUAL_SHA256 &&
                 (it.name to it.author) !in bundledKeys
         }
         val updated = front + others
@@ -82,7 +84,7 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
         withContext(Dispatchers.IO) { marker.writeText("1") }
         android.util.Log.i(
             "ScriptStore",
-            "bundled dual source seeded: ${front.joinToString { it.name }}",
+            "bundled Ki seeded: ${front.joinToString { it.name }}",
         )
         return updated
     }
@@ -149,11 +151,22 @@ class ScriptStore(private val context: Context, private val sourceManager: Sourc
     private suspend fun persist() = withContext(Dispatchers.IO) { store.save(_scripts.value) }
 
     companion object {
-        /** 内置双源脚本（顺序即优先级：栖弦主源、星尘备源），只在 debug 包里。 */
-        private val BUNDLED_ASSETS = listOf("script/Qixian.js", "script/Xingchen.js")
+        /** 内置合成源 Ki.js（内部栖弦主、星尘备），只在 debug 包里。 */
+        private val BUNDLED_ASSETS = listOf("script/Ki.js")
 
-        /** 双源已种过的标记文件；以后换内置源时改名触发重新迁移。 */
-        private const val BUNDLED_DUAL_MARKER = "bundled-dual-v1.done"
+        /** Ki 已种过的标记文件；以后换内置源时改名触发重新迁移。 */
+        private const val BUNDLED_KI_MARKER = "bundled-ki-v1.done"
+
+        /** 上一版种的栖弦/星尘双文件明文 sha256，迁移时精确移除（用户改过的副本不误删）。 */
+        private val LEGACY_DUAL_SHA256 = setOf(
+            "1b6302c8721e5b84db31eb139694ea670c408ba523a9cb1ad45eae26935f44ea",
+            "7e59aa7570258ad73191180d62ce441ac30f53e68525b0b3a90e5f5ee184481f",
+        )
+
+        private fun sha256(text: String): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
 
         private val headerBlock = Regex("""/\*[\s\S]*?\*/""")
         private val tagLine = Regex("""@(\w+)\s+(.+)""")
