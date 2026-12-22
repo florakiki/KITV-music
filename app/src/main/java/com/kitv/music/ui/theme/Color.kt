@@ -68,7 +68,7 @@ object AppColors {
     val FocusFill: Color get() = BrandPrimary.copy(alpha = 0.14f)
 
     val LyricActive: Color get() = BrandBright
-    val LyricIdle: Color get() = c(0xFF8A938C, 0xFF9C8F7A, 0xFF8299AD)
+    val LyricIdle: Color get() = c(0xFF55645A, 0xFF9C8F7A, 0xFF8299AD)
 
     // 浅色绿软底 / 夜视琥珀软底（占位图、选中指示、头像底等）
     val GreenSoft: Color get() = c(0xFFE6F8EE, 0xFF332612, 0xFF14384A)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -968,7 +969,10 @@ private fun DeepBlueMobilePlayer(
                 ),
             )
         }
-        Column(
+        // 整页高度按真实屏高分配（Yang 2026-12-22 视频：海报330+歌词200
+        // 固定高把进度条和播放键挤出屏幕外）。先给顶栏和底部控制栏留位，
+        // 剩余高度再分给海报卡和歌词区，小屏/大屏/平板竖横都不溢出。
+        BoxWithConstraints(
             Modifier
                 .align(Alignment.TopCenter)
                 .widthIn(max = 640.dp)
@@ -977,6 +981,18 @@ private fun DeepBlueMobilePlayer(
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp),
         ) {
+            val availH = maxHeight
+            // 底部区：歌名+歌手专辑+我喜欢+状态行+进度+时间+控制栏+底边距。
+            val bottomReserve = 316.dp
+            val topReserve = 58.dp
+            val flexH = (availH - topReserve - bottomReserve - 14.dp).coerceAtLeast(180.dp)
+            val posterH = if (controlsVisible) {
+                (flexH * 0.58f).coerceIn(140.dp, 330.dp)
+            } else {
+                minOf(300.dp, availH * 0.42f)
+            }
+            val lyricsH = (flexH - posterH).coerceAtLeast(84.dp)
+        Column(Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1009,7 +1025,7 @@ private fun DeepBlueMobilePlayer(
                 modifier = Modifier.fillMaxWidth()
                     // 海报区固定高不再 weight 撑满（Yang 2026-12-22：原来把歌词
                     // 顶到贴着底部控制栏），歌词紧跟海报下方上中部。
-                    .then(if (controlsVisible) Modifier.height(330.dp) else Modifier.height(300.dp))
+                    .height(posterH)
                     .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1090,7 +1106,7 @@ private fun DeepBlueMobilePlayer(
                 activeSp = 24,
                 idleSp = 15,
                 modifier = Modifier.fillMaxWidth()
-                    .then(if (controlsVisible) Modifier.height(200.dp) else Modifier.weight(1f)),
+                    .then(if (controlsVisible) Modifier.height(lyricsH) else Modifier.weight(1f)),
                 onClick = onOpenLyrics,
             )
             if (controlsVisible) Spacer(Modifier.weight(1f))
@@ -1299,6 +1315,7 @@ private fun DeepBlueMobilePlayer(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1606,14 +1623,15 @@ private fun MultiLineLyrics(
         horizontalAlignment = if (alignCenter) Alignment.CenterHorizontally else Alignment.Start,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 120.dp),
     ) {
-        itemsIndexed(lyrics) { i, line ->
+        itemsIndexed(lyrics, key = { i, line -> "$i-${line.time}" }) { i, line ->
             val active = i == activeLyric
             val distance = if (activeLyric >= 0) kotlin.math.abs(i - activeLyric) else 0
-            val alpha = if (active) 1f else (1f - distance * 0.22f).coerceAtLeast(0.18f)
+            val alpha = if (active) 1f else (1f - distance * 0.16f).coerceAtLeast(0.35f)
             Column(
                 horizontalAlignment = if (alignCenter) Alignment.CenterHorizontally else Alignment.Start,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1711,10 +1729,10 @@ private fun FullscreenLyrics(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 220.dp),
                 ) {
-                    itemsIndexed(lyrics) { i, line ->
+                    itemsIndexed(lyrics, key = { i, line -> "$i-${line.time}" }) { i, line ->
                         val active = i == activeLyric
                         val distance = if (activeLyric >= 0) kotlin.math.abs(i - activeLyric) else 0
-                        val alpha = if (active) 1f else (1f - distance * 0.18f).coerceAtLeast(0.22f)
+                        val alpha = if (active) 1f else (1f - distance * 0.14f).coerceAtLeast(0.35f)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier

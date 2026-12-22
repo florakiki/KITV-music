@@ -155,7 +155,7 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-                Text("琥珀金夜视：深棕底、米白字，播放页海报全屏。深蓝青：深蓝底、青蓝点缀，播放页海报圆角卡加光晕，顶栏带 K logo。整套颜色跟随切换。", fontSize = 12.sp, color = AppColors.TextMuted)
+                Text("琥珀金夜视：深棕底、米白字，播放页海报全屏。深蓝青：深蓝底、青蓝点缀，播放页海报圆角卡加光晕。整套颜色跟随切换。", fontSize = 12.sp, color = AppColors.TextMuted)
             }
 
             SettingSection("播放音质") {
