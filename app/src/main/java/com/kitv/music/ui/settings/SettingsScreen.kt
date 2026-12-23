@@ -231,7 +231,7 @@ fun SettingsScreen(
     // 高度预算：1080p 电视内容区约 650dp，两栏各约 640dp；超出的动态内容（多脚本、
     // 发现的同步设备）靠 verticalScroll 兜底。
     Column(
-        modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(settingsScroll),
+        modifier = modifier.fillMaxSize().verticalScroll(settingsScroll).padding(top = 16.dp, bottom = 64.dp, start = 4.dp, end = 4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

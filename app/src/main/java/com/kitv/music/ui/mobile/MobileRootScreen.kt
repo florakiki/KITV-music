@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Icon
@@ -64,6 +65,7 @@ import com.kitv.music.ui.theme.AppColors
 
 private enum class MobileTab(val label: String, val icon: ImageVector) {
     Home("首页", Icons.Filled.Home),
+    Radio("电台", Icons.Filled.Radio),
     Search("搜索", Icons.Filled.Search),
     Library("曲库", Icons.Filled.LibraryMusic),
     Mine("我的", Icons.Filled.Person),
@@ -235,6 +237,7 @@ private fun TabContent(
             onOpenBoard = onOpenBoard,
             onOpenPlayer = onOpenPlayer,
         )
+        MobileTab.Radio -> MobileRadioScreen(onOpenPlayer = onOpenPlayer)
         MobileTab.Search -> MobileSearchScreen(
             onOpenSonglist = onOpenSonglist,
             onOpenPlayer = onOpenPlayer,

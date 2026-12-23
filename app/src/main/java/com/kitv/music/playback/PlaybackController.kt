@@ -177,8 +177,14 @@ class PlaybackController(
     private var artworkBytes: ByteArray? = null
     private var artworkTrackId: String? = null
     private var artworkJob: Job? = null
+    /** 已下载封面字节缓存（按歌 id，256 小图），切回同一首立刻有封面。 */
+    private val artworkCache = mutableMapOf<String, ByteArray>()
+    private var artworkLastAttemptMs: Long = 0L
+    private var artworkLastAttemptTrackId: String? = null
     /** 上次发给播放器的元数据指纹（歌|专辑行|封面），没变不重复发，防刷蓝牙。 */
     private var lastCarMetadataKey: String? = null
+    /** 已发给播放进程的封面标识（歌|字节数），封面只在变化时发一次。 */
+    private var lastSentArtworkKey: String? = null
     /** MV 切歌代次：连点下一首/队列点歌时只认最后一次，旧的解析结果丢弃，防串歌。 */
     private var mvTransitionGen: Int = 0
 
@@ -745,7 +751,7 @@ class PlaybackController(
             currentMediaTrackId = track.id
             currentMediaMime = null
             if (artworkTrackId != track.id) { artworkBytes = null; artworkTrackId = null }
-            lastCarMetadataKey = carMetadataKey(track, carAlbumText(track, 0L))
+            lastCarMetadataKey = carMetadataKey(track, 0L)
             val item = buildCarMediaItem(track, chosen.url, null, 0L)
             loadArtwork(track)
             // Remember the tier so onPlayerError can re-cascade from one tier below if
@@ -786,6 +792,8 @@ class PlaybackController(
             }
             remote.setMediaItem(item)
             remote.prepare()
+            // 封面若已下载好（缓存/竞态先到），立刻带封面刷新一次，别等换句。
+            refreshCarMetadata(force = true)
             // 角标校正：2026-11-26 音质核对——脚本只回一个 URL、不回它实际用的档位，
             // ResolvedTrack.quality 记的是“请求档位”，不是到手那份文件的档位；
             // 提供方静默降档（要 FLAC24 给了 128k/AAC）时角标会一直显示请求档位，
@@ -1277,7 +1285,7 @@ class PlaybackController(
                 currentMediaTrackId = track.id
                 currentMediaMime = mime
                 if (artworkTrackId != track.id) { artworkBytes = null; artworkTrackId = null }
-                lastCarMetadataKey = carMetadataKey(track, carAlbumText(track, startMs))
+                lastCarMetadataKey = carMetadataKey(track, startMs)
                 remote.setMediaItem(buildCarMediaItem(track, url, mime, startMs))
                 loadArtwork(track)
             } else {
@@ -1422,12 +1430,13 @@ class PlaybackController(
 
     private fun startPositionTicker() {
         scope.launch {
+            var tick = 0
             while (true) {
                 val remote = player
                 // 暂停时也要同步位置：暂停拉进度/换音质后界面时间要跟上，
                 // 不然进度条停在旧位置（2026-12-18 电视实测）。值没变时
                 // StateFlow 等值不发新值，不会每秒重组。
-                if (remote != null && (remote.isPlaying || _state.value.isMv ||
+                if (tick % 4 == 0 && remote != null && (remote.isPlaying || _state.value.isMv ||
                         (remote.duration > 0 &&
                             kotlin.math.abs(remote.currentPosition - _state.value.positionMs) > 1000))
                 ) {
@@ -1436,44 +1445,103 @@ class PlaybackController(
                         durationMs = (remote?.duration ?: 0L).coerceAtLeast(0),
                     )
                 }
-                // 车载歌词：每秒查一次当前句，只在换句时才发元数据（指纹去重），
-                // 不每秒刷蓝牙。暂停时位置不变、指纹不变，也不会重复发。
+                // 车载歌词：250ms 查一次当前句（原每秒查，车机上歌词慢半拍），
+                // 只在换句时才发元数据（指纹去重），不刷蓝牙。暂停时位置不变、
+                // 指纹不变，也不会重复发。
                 refreshCarMetadata()
-                delay(1000)
+                tick++
+                delay(250)
             }
         }
     }
 
     // MARK: - 车载歌词 + 真封面（Yang 2026-12-22）
 
-    /** 专辑字段该写什么：车载歌词开且有当前句就写歌词行；没歌词/前奏/间奏
-     *  （当前句为空）/关开关，写专辑名，专辑名没有就写歌手。 */
-    private fun carAlbumText(track: Track, positionMs: Long): String {
-        val album = track.albumName?.trim()?.takeIf { it.isNotEmpty() && it != "未知专辑" && it != "未知" }
-        if (!carLyricsEnabled) return album ?: track.singer
+    /** 车机三行排法（Yang 2026-12-23 照别的播放器）：第一行歌词（标题字段）、
+     *  第二行「歌名 · 歌手」（歌手字段）、第三行专辑名（专辑字段）。
+     *  没歌词/前奏间奏当前句为空时第一行放歌名、第二行放歌手。
+     *  车载歌词开关关时恢复正常歌名/歌手/专辑。
+     *  代价：通知栏/锁屏标题行同样会被当前歌词句占（同一份媒体元数据）。 */
+    private fun carMetadataFields(
+        track: Track,
+        positionMs: Long,
+        lookaheadMs: Long = 0L,
+    ): Triple<String, String, String> {
+        val album = track.albumName?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "未知专辑" && it != "未知" }
+        if (!carLyricsEnabled) return Triple(track.name, track.singer, album ?: track.singer)
         val lines = _lyrics.value
-        if (lines.isEmpty() || _state.value.currentTrack?.id != track.id) return album ?: track.singer
-        val idx = LyricParser.activeIndex(positionMs / 1000.0, lines)
-        val text = lines.getOrNull(idx)?.takeIf { it.time >= 0 }?.text?.trim()
-        return text?.takeIf { it.isNotEmpty() } ?: (album ?: track.singer)
+        val lyric = if (lines.isEmpty() || _state.value.currentTrack?.id != track.id) null else {
+            // credits 行（作词/作曲/编曲…）不当歌词发车机（Yang 2026-12-23
+            // 奔驰第一行显示「作曲：周杰伦」）：当前句是 credits 就按时间
+            // 取最近的一句真歌词（上一句/下一句哪个离当前时间近用哪个）。
+            val t = (positionMs + lookaheadMs) / 1000.0
+            val idx = LyricParser.activeIndex(t, lines)
+            val cur = lines.getOrNull(idx)?.takeIf { it.time >= 0 }
+            when {
+                cur == null -> null
+                !isCreditLine(cur.text) -> cur.text.trim().takeIf { it.isNotEmpty() }
+                else -> {
+                    val prev = (idx - 1 downTo 0).firstNotNullOfOrNull { i ->
+                        lines[i].takeIf { it.time >= 0 && !isCreditLine(it.text) && it.text.isNotBlank() }
+                    }
+                    val next = (idx + 1 until lines.size).firstNotNullOfOrNull { i ->
+                        lines[i].takeIf { it.time >= 0 && !isCreditLine(it.text) && it.text.isNotBlank() }
+                    }
+                    val pick = when {
+                        prev == null -> next
+                        next == null -> prev
+                        t - prev.time <= next.time - t -> prev
+                        else -> next
+                    }
+                    pick?.text?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return if (lyric != null) {
+            Triple(lyric, "${track.name} · ${track.singer}", album ?: track.singer)
+        } else {
+            Triple(track.name, track.singer, album ?: track.singer)
+        }
     }
 
-    private fun carMetadataKey(track: Track, albumText: String): String =
-        "${track.id}|$albumText|${if (artworkTrackId == track.id) artworkBytes?.size ?: 0 else 0}"
+    /** 歌词 credits 信息行：作词/作曲/编曲/制作人等，不是唱的词。 */
+    private val creditLineRegex = Regex(
+        "^\\s*(作词|作曲|编曲|词曲|词|曲|制作人|制作|监制|混音师|混音|录音师|录音|母带|" +
+            "原唱|演唱|歌手|出品|发行|版权|鸣谢|吉他|贝斯|鼓手|鼓|键盘|和声|弦乐|管乐|" +
+            "Program|OP|SP|Lyricist|Composer|Arranger|Producer|Mixing|Mastering)" +
+            "\\s*([/／&、,，].{0,12})?\\s*[:：]",
+        RegexOption.IGNORE_CASE,
+    )
 
-    private fun buildCarMediaItem(track: Track, uri: String, mime: String?, positionMs: Long): MediaItem =
+    private fun isCreditLine(text: String): Boolean = creditLineRegex.containsMatchIn(text.trim())
+
+    private fun carMetadataKey(track: Track, positionMs: Long, lookaheadMs: Long = 0L): String {
+        val (title, artist, album) = carMetadataFields(track, positionMs, lookaheadMs)
+        return "${track.id}|$title|$artist|$album|" +
+            "${if (artworkTrackId == track.id) artworkBytes?.size ?: 0 else 0}"
+    }
+
+    private fun buildCarMediaItem(track: Track, uri: String, mime: String?, positionMs: Long, lookaheadMs: Long = 0L): MediaItem =
         MediaItem.Builder()
             .setUri(uri)
             .setMediaId(track.id)
             .apply { mime?.let { setMimeType(it) } }
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(track.name)
-                    .setArtist(track.singer)
-                    .setAlbumTitle(carAlbumText(track, positionMs))
                     .apply {
-                        track.picURL?.takeIf { it.isNotBlank() }?.let { setArtworkUri(android.net.Uri.parse(it)) }
-                        // 真封面字节：蓝牙 AVRCP 只认 artworkData，光给 Uri 车机显示通用图标。
+                        val (title, artist, album) =
+                            carMetadataFields(track, positionMs, lookaheadMs)
+                        setTitle(title)
+                        setArtist(artist)
+                        setAlbumTitle(album)
+                    }
+                    .apply {
+                        // 不给远程 artworkUri：media3 会把它转成 DISPLAY_ICON_URI/
+                        // ALBUM_ART_URI/ART_URI 三个 http 地址，车机/蓝牙栈拿
+                        // http 图失败就退通用图标，还可能盖住字节封面。只给字节，
+                        // media3 转 DISPLAY_ICON + ALBUM_ART 两个 Bitmap 字段。
+                        setArtworkUri(null)
                         if (artworkTrackId == track.id) {
                             artworkBytes?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
                         }
@@ -1482,73 +1550,151 @@ class PlaybackController(
             )
             .build()
 
-    /** 换句/切封面/切开关时刷新元数据：同 URL replaceMediaItem 只换元数据，
-     *  media3 明确同 URL 替换不中断播放、进度不变。通知栏/锁屏标题歌手封面
-     *  照常，专辑行在部分机型会显示当前歌词句（开关可关）。 */
+    /** 换句/切封面/切开关时刷新车机元数据：不换 MediaItem（换 item 会重置
+     *  车机封面句柄、海报一直通用图标），把三行文字+封面用自定义命令发给
+     *  :playback，由它覆盖对外 mediaMetadata 并通知 session。封面字节只在
+     *  变化时带上。通知栏/锁屏标题行同样显示当前歌词句（同一份元数据）。 */
     private fun refreshCarMetadata(force: Boolean = false, positionOverrideMs: Long? = null) {
         val remote = player ?: return
         val track = _state.value.currentTrack ?: return
-        val uri = currentMediaUri ?: return
+        if (currentMediaUri == null) return
         if (currentMediaTrackId != track.id) return
         if (runCatching { remote.mediaItemCount }.getOrDefault(0) == 0) return
         val pos = positionOverrideMs ?: runCatching { remote.currentPosition }.getOrDefault(_state.value.positionMs)
-        val albumText = carAlbumText(track, pos.coerceAtLeast(0))
-        val key = carMetadataKey(track, albumText)
+        // 提前 400ms 发下一句，补偿蓝牙 AVRCP 传输延迟（Yang 2026-12-23 车机歌词延迟）。
+        val lookaheadMs = if (runCatching { remote.isPlaying }.getOrDefault(false)) 400L else 0L
+        val key = carMetadataKey(track, pos.coerceAtLeast(0), lookaheadMs)
+        if (artworkTrackId != track.id || artworkBytes == null) maybeRetryArtwork(track)
         if (!force && key == lastCarMetadataKey) return
         lastCarMetadataKey = key
+        val controller = mediaController ?: return
+        val (title, artist, album) =
+            carMetadataFields(track, pos.coerceAtLeast(0), lookaheadMs)
+        val args = Bundle().apply {
+            putString(PlaybackService.ARG_CAR_TRACK_ID, track.id)
+            putString(PlaybackService.ARG_CAR_TITLE, title)
+            putString(PlaybackService.ARG_CAR_ARTIST, artist)
+            putString(PlaybackService.ARG_CAR_ALBUM, album)
+            // 封面字节每句都带（256 小图几十 KB，本地 Binder 无压力）：
+            // 原来只在变化时发一次，一次发送丢了（服务没就绪/进程重建/
+            // 切歌清了覆盖）整首歌车机就没海报，且再也不会重发。
+            if (artworkTrackId == track.id) {
+                artworkBytes?.let { putByteArray(PlaybackService.ARG_CAR_ARTWORK, it) }
+            }
+        }
         runCatching {
-            val index = remote.currentMediaItemIndex.coerceAtLeast(0)
-            remote.replaceMediaItem(index, buildCarMediaItem(track, uri, currentMediaMime, pos.coerceAtLeast(0)))
-        }.onFailure { android.util.Log.w("PlaybackController", "car metadata refresh failed", it) }
+            controller.sendCustomCommand(
+                SessionCommand(PlaybackService.CMD_SET_CAR_METADATA, Bundle.EMPTY),
+                args,
+            )
+        }.onFailure { android.util.Log.w("PlaybackController", "car metadata send failed", it) }
     }
 
-    /** 取真封面：兜底链找图 → 下载 → 压到 512 内 JPEG（蓝牙传图别太大）→
-     *  塞进元数据刷新。找不到退 K logo。切歌旧任务取消、结果按歌 id 守卫。 */
+    /** 封面还没到时节流重试（15 秒一次）：下载失败/竞态丢了不能整首歌没海报。 */
+    private fun maybeRetryArtwork(track: Track) {
+        if (artworkJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (artworkLastAttemptTrackId == track.id && now - artworkLastAttemptMs < 15_000L) return
+        loadArtwork(track)
+    }
+
+    /** 取真封面：兜底链找图 → 下载 → 压 256 小图 JPEG → 塞进元数据刷新。
+     *  每一步单独兜底：找图抛错/下载抛错/非 2xx 都不能把 logo 兜底一起吞掉
+     *  （原写法整段一个 runCatching，任一步抛错整首歌没封面，车机通用图标）。
+     *  256 小图：512 图进系统媒体元数据太重，蓝牙 AVRCP 拿不到/被丢弃。 */
     private fun loadArtwork(track: Track) {
+        artworkCache[track.id]?.let { cached ->
+            artworkBytes = cached
+            artworkTrackId = track.id
+            refreshCarMetadata(force = true)
+            return
+        }
         if (artworkTrackId == track.id && artworkBytes != null) return
+        artworkLastAttemptMs = System.currentTimeMillis()
+        artworkLastAttemptTrackId = track.id
         artworkJob?.cancel()
         artworkJob = scope.launch {
             val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val url = posterUrlResolver?.invoke(track)
-                        ?: track.picURL?.takeIf { it.isNotBlank() }
-                    val bmp = url?.let { downloadBitmap(it) }
-                        ?: android.graphics.BitmapFactory.decodeResource(
+                val urls = listOfNotNull(
+                    runCatching { posterUrlResolver?.invoke(track) }.getOrNull(),
+                    track.picURL?.takeIf { it.isNotBlank() },
+                ).distinct()
+                var bmp: android.graphics.Bitmap? = null
+                for (url in urls) {
+                    bmp = runCatching { downloadBitmap(url) }.getOrNull()
+                    if (bmp == null && url.startsWith("http://")) {
+                        bmp = runCatching { downloadBitmap("https://" + url.removePrefix("http://")) }.getOrNull()
+                    }
+                    if (bmp != null) break
+                }
+                if (bmp == null) {
+                    bmp = runCatching {
+                        android.graphics.BitmapFactory.decodeResource(
                             appContext.resources, com.kitv.music.R.drawable.logo_k_note,
                         )
-                    bmp?.let { compressArtwork(it) }
-                }.getOrNull()
+                    }.getOrNull()
+                }
+                bmp?.let { runCatching { compressArtwork(it) }.getOrNull() }
             }
-            if (bytes != null && _state.value.currentTrack?.id == track.id &&
-                currentMediaTrackId == track.id
-            ) {
-                artworkBytes = bytes
-                artworkTrackId = track.id
-                refreshCarMetadata(force = true)
+            android.util.Log.d(
+                "PlaybackController",
+                "car artwork ${track.name}: ${bytes?.size ?: 0} bytes",
+            )
+            if (bytes != null) {
+                if (artworkCache.size > 8) artworkCache.clear()
+                artworkCache[track.id] = bytes
+                if (_state.value.currentTrack?.id == track.id &&
+                    currentMediaTrackId == track.id
+                ) {
+                    artworkBytes = bytes
+                    artworkTrackId = track.id
+                    refreshCarMetadata(force = true)
+                }
             }
         }
     }
 
     private fun downloadBitmap(url: String): android.graphics.Bitmap? {
-        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 8000; readTimeout = 8000
-            setRequestProperty("User-Agent", "Mozilla/5.0")
+        var current = url
+        repeat(5) {
+            val conn = (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 8000; readTimeout = 8000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty("Accept", "image/*")
+            }
+            try {
+                when (conn.responseCode) {
+                    in 200..299 -> {
+                        val raw = conn.inputStream.use { it.readBytes() }
+                        if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) return null
+                        return android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                    }
+                    in 300..399 -> {
+                        val loc = conn.getHeaderField("Location") ?: return null
+                        current = java.net.URL(java.net.URL(current), loc).toString()
+                    }
+                    else -> return null
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            val raw = conn.inputStream.use { it.readBytes() }
-            if (raw.isEmpty() || raw.size > 8 * 1024 * 1024) return null
-            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
-        } finally {
-            conn.disconnect()
-        }
+        return null
     }
 
     private fun compressArtwork(src: android.graphics.Bitmap): ByteArray? {
         var bmp = src
+        // 车机海报位是方形的，先居中裁方再缩。
+        if (bmp.width != bmp.height) {
+            val side = minOf(bmp.width, bmp.height)
+            bmp = android.graphics.Bitmap.createBitmap(
+                bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side,
+            )
+        }
         val maxSide = maxOf(bmp.width, bmp.height)
-        if (maxSide > 512) {
-            val scale = 512f / maxSide
+        if (maxSide > 256) {
+            val scale = 256f / maxSide
             bmp = android.graphics.Bitmap.createScaledBitmap(
                 bmp, (bmp.width * scale).toInt().coerceAtLeast(1),
                 (bmp.height * scale).toInt().coerceAtLeast(1), true,
@@ -1562,11 +1708,11 @@ class PlaybackController(
             canvas.drawBitmap(bmp, 0f, 0f, null)
             bmp = flat
         }
-        var quality = 82
+        var quality = 80
         var out = java.io.ByteArrayOutputStream()
         bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
-        while (out.size() > 180 * 1024 && quality > 40) {
-            quality -= 14
+        while (out.size() > 64 * 1024 && quality > 30) {
+            quality -= 10
             out = java.io.ByteArrayOutputStream()
             bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
         }
@@ -1730,6 +1876,9 @@ class PlaybackController(
         // 把当前设置发给 :playback（刚建好的播放器用的是默认值）。
         sendPlaybackCommand(PlaybackService.CMD_SET_FORCE_SOFTWARE_DECODING, forceSoftwareDecoding)
         sendPlaybackCommand(PlaybackService.CMD_SET_GAIN_ENABLED, gainEnabled)
+        // 播放进程重建后车机覆盖没了，封面重发一次。
+        lastSentArtworkKey = null
+        refreshCarMetadata(force = true)
         applyAudioOffload()
         // 第二十轮：记下主进程发给服务的值——跟服务那边的 [音频设置] 对上，
         // 两边不一样就说明自定义命令没送到。

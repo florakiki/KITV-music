@@ -107,11 +107,11 @@ fun LeaderboardScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
 
-    Row(modifier = modifier.fillMaxSize().padding(top = 8.dp)) {
+    Row(modifier = modifier.fillMaxSize().padding(top = 16.dp, bottom = 16.dp)) {
         Column(modifier = Modifier.width(150.dp).fillMaxHeight()) {
             Spacer(Modifier.padding(top = 6.dp))
             val uniqueBoards = remember(boards) { boards.distinctBy { it.id } }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 6.dp, bottom = 32.dp)) {
                 items(uniqueBoards, key = { it.id }) { b ->
                     TvFocusable(onClick = { selected = b; lastSelectedId = b.id }, modifier = Modifier.fillMaxWidth()) {
                         Text(

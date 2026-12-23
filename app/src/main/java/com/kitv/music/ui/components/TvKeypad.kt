@@ -36,6 +36,7 @@ fun TvKeypad(
     onConfirm: () -> Unit,
     confirmLabel: String = "完成",
     modifier: Modifier = Modifier,
+    showActions: Boolean = true,
 ) {
     val letterRows = listOf("ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ")
     val digitRows = listOf("012345", "6789")
@@ -60,11 +61,13 @@ fun TvKeypad(
                 row.forEach { c -> KeyButton(c.toString()) { onAppend(c) } }
             }
         }
-        Spacer(Modifier.size(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            KeyButton("删除", wide = true) { onBackspace() }
-            KeyButton("清空", wide = true) { onClear() }
-            KeyButton(confirmLabel, wide = true, primary = true) { onConfirm() }
+        if (showActions) {
+            Spacer(Modifier.size(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                KeyButton("删除", wide = true) { onBackspace() }
+                KeyButton("清空", wide = true) { onClear() }
+                KeyButton(confirmLabel, wide = true, primary = true) { onConfirm() }
+            }
         }
     }
 }

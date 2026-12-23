@@ -18,6 +18,9 @@ private data class LibraryData(
     val love: Playlist = Playlist(Playlist.LOVE, Playlist.LOVE_NAME),
     val history: Playlist = Playlist(Playlist.HISTORY, Playlist.HISTORY_NAME),
     val userLists: List<Playlist> = emptyList(),
+    // 累计已播次数（Yang 2026-12-23：已播条显示真实数量，不被历史上限卡在 200）。
+    // 老存档没有这个字段时 0，applyData 用历史条数垫底，之后每播一首 +1。
+    val playedCount: Long = 0,
 )
 
 /**
@@ -37,6 +40,9 @@ class LibraryStore(context: Context) {
     private val _history = MutableStateFlow(Playlist(Playlist.HISTORY, Playlist.HISTORY_NAME))
     val history: StateFlow<Playlist> = _history.asStateFlow()
 
+    private val _playedCount = MutableStateFlow(0L)
+    val playedCount: StateFlow<Long> = _playedCount.asStateFlow()
+
     private val _userLists = MutableStateFlow<List<Playlist>>(emptyList())
     val userLists: StateFlow<List<Playlist>> = _userLists.asStateFlow()
 
@@ -51,6 +57,7 @@ class LibraryStore(context: Context) {
         _love.value = data.love.copy(name = Playlist.LOVE_NAME)
         _history.value = data.history.copy(name = Playlist.HISTORY_NAME)
         _userLists.value = data.userLists
+        _playedCount.value = maxOf(data.playedCount, data.history.tracks.size.toLong())
     }
 
     suspend fun loadAll() {
@@ -72,7 +79,8 @@ class LibraryStore(context: Context) {
 
     suspend fun recordHistory(track: Track) {
         val deduped = listOf(track) + _history.value.tracks.filter { it.id != track.id }
-        _history.value = _history.value.copy(tracks = deduped.take(200), updatedAt = System.currentTimeMillis())
+        _history.value = _history.value.copy(tracks = deduped.take(1000), updatedAt = System.currentTimeMillis())
+        _playedCount.value = maxOf(_playedCount.value, _history.value.tracks.size.toLong()) + 1
         persist()
     }
 
@@ -157,7 +165,7 @@ class LibraryStore(context: Context) {
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
         return json.encodeToString(
             LibraryData.serializer(),
-            LibraryData(_love.value, _history.value, _userLists.value),
+            LibraryData(_love.value, _history.value, _userLists.value, _playedCount.value),
         )
     }
 
@@ -169,6 +177,7 @@ class LibraryStore(context: Context) {
         _love.value = data.love.copy(name = Playlist.LOVE_NAME)
         _history.value = data.history.copy(name = Playlist.HISTORY_NAME)
         _userLists.value = data.userLists
+        _playedCount.value = maxOf(data.playedCount, data.history.tracks.size.toLong())
         persist()
         2 + data.userLists.size
     }
@@ -176,7 +185,7 @@ class LibraryStore(context: Context) {
     /**
      * 局域网同步用：把对方的备份 JSON **合并**进来（不是替换）。
      * 收藏 / 历史按歌曲 id 去重并集；自建列表按 id 认：同 id 的并歌，不同 id 的整条收进来。
-     * 历史最多留 200 首。返回新增统计，供同步结果显示。
+     * 历史最多留 1000 首。返回新增统计，供同步结果显示。
      */
     suspend fun mergeBackupJson(raw: String): Result<com.kitv.music.data.sync.MergeReport> = runCatching {
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -195,7 +204,7 @@ class LibraryStore(context: Context) {
         val newHist = data.history.tracks.filter { histSeen.add(it.id) }
         if (newHist.isNotEmpty()) {
             _history.value = _history.value.copy(
-                tracks = (_history.value.tracks + newHist).take(200),
+                tracks = (_history.value.tracks + newHist).take(1000),
                 updatedAt = maxOf(_history.value.updatedAt, data.history.updatedAt),
             )
         }
@@ -222,6 +231,7 @@ class LibraryStore(context: Context) {
             }
         }
         _userLists.value = merged
+        _playedCount.value = maxOf(_playedCount.value, data.playedCount, _history.value.tracks.size.toLong())
         persist()
         com.kitv.music.data.sync.MergeReport(
             addedLove = newLove.size,
@@ -233,6 +243,6 @@ class LibraryStore(context: Context) {
     }
 
     private suspend fun persist() = withContext(Dispatchers.IO) {
-        store.save(LibraryData(_love.value, _history.value, _userLists.value))
+        store.save(LibraryData(_love.value, _history.value, _userLists.value, _playedCount.value))
     }
 }

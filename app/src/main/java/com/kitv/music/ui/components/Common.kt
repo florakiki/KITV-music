@@ -1,6 +1,19 @@
 package com.kitv.music.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.delay
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +43,36 @@ import com.kitv.music.data.model.SourceID
 import com.kitv.music.ui.theme.AppColors
 import coil.compose.AsyncImage
 
+
+/**
+ * 焦点滚动边距（Yang 2026-12-23）：默认 bringIntoView 只保证焦点卡本身完整露出，
+ * 卡片上面的区段标题（如「精选推荐」）和下面的标题/播放量不在范围内，向下再向上
+ * 回顶时标题被顶出屏幕、最后一行底部信息被切。把请求矩形上下各扩一截，
+ * 滚动时标题和底部信息跟着完整露出，上下留边距，不居中顶掉标题。
+ * 上扩 120px 够区段标题；下扩 260px 够卡下标题+播放量+底部边距，最后一行完整露出。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.focusScrollMargin(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, size) {
+        if (focused && size != IntSize.Zero) {
+            delay(80)
+            if (focused) runCatching {
+                requester.bringIntoView(
+                    Rect(0f, -120f, size.width.toFloat(), size.height + 260f),
+                )
+            }
+        }
+    }
+    return this
+        .bringIntoViewRequester(requester)
+        .onSizeChanged { size = it }
+        .onFocusChanged { focused = it.hasFocus }
+}
+
 /** A focusable surface with green border + scale on focus — base for cards and rows.
  *  Pass [onLongClick] to wire long-press OK (tv-material Surface picks it up natively). */
 @Composable
@@ -46,7 +89,7 @@ fun TvFocusable(
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier,
+        modifier = modifier.focusScrollMargin(),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = container,

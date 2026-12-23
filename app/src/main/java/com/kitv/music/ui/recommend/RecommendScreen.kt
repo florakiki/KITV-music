@@ -187,13 +187,16 @@ private fun RecommendGrid(
     // 歌手在最上面：先看它，到了直接落；没到就等每日30首（和原来一样最多约 3 秒）。
     // 两个都是异步到的，LaunchedEffect 的 key 里有 hotSingers / home，哪个先到都会重跑、
     // 重新算一次 firstKey，焦点落的是当时最上面那张。
-    for (i in 0 until 30) {
+    for (i in 0 until 50) {
+      // 精选推荐第一排（Yang 2026-12-23）：初始焦点落精选第一张卡
+      // （混排顺序猜你喜欢在每日30首前面），数据慢就多等一会，不落顶栏。
+      if (guessTracks.isNotEmpty()) { firstKey = "mixed_GUESS"; break }
+      val d = appContainer.homeStore.state.value.daily30
+      if (d.isNotEmpty()) { firstKey = "mixed_DAILY30"; break }
       if (hotSingers.isNotEmpty()) {
         firstKey = "singer_${hotSingers[0].source.key}_${hotSingers[0].id}"
         break
       }
-      val d = appContainer.homeStore.state.value.daily30
-      if (d.isNotEmpty()) { firstKey = "mixed_DAILY30"; break }
       if (!appContainer.homeStore.state.value.isLoading) break
       delay(100)
     }
@@ -206,11 +209,18 @@ private fun RecommendGrid(
       }
     }
     restore.topCardKey = firstKey
-    val target = firstKey?.let { restore.focuserFor(it) }
-    for (attempt in 0 until 20) {
+    // 猜你喜欢/每日30首没数据时精选第一张是新歌推荐等榜单卡，逐个试已挂上的
+    // 第一张卡，冷启动焦点框必须落在精选第一排（Yang 2026-12-23）。
+    val candidates = listOfNotNull(firstKey) + listOf(
+      "mixed_GUESS", "mixed_DAILY30", "mixed_NEW", "mixed_PLAYLIST",
+      "mixed_RISING", "mixed_SINGERS", "mixed_HOT",
+    )
+    for (attempt in 0 until 50) {
       if (gridFocused) break
-      if (target == null) break
-      runCatching { target.requestFocus() }
+      for (k in candidates) {
+        if (restore.tryFocusSync(k)) { restore.topCardKey = k; break }
+      }
+      if (gridFocused) break
       delay(100)
     }
   }
@@ -265,7 +275,7 @@ private fun RecommendGrid(
       // 底部留白 = 一张海报高 + 标题区（两行标题 + 副标题 + 间距）再加一点余量（Yang 2026-11-29 发现：
       // 拉到底时最后一排（推荐歌单第二排）的海报露出来了、标题被屏幕底边切掉；32.dp 不够，
       // 焦点滚到最后一排时只把海报滚进视野、标题还在外面。留白够一整卡高，最后一排才能完整拉上来。
-      contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = posterW + 100.dp),
+      contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 16.dp, bottom = posterW + 100.dp, start = 4.dp, end = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -279,19 +289,67 @@ private fun RecommendGrid(
         home.isLoading && home.heroes.isEmpty() -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPlaceholder() }
         else -> {
           // 推荐页顺序（Yang 定，2026-11-27 改；排行榜专区 2026-11-27 撤掉，顶栏已有排行榜 tab）：
-          // 歌手 → 已播/收藏 → 每日30首 → 猜你喜欢 → 推荐歌单。
+          // 精选推荐 → 歌手 → 已播/收藏 → 推荐歌单（Yang 2026-12-23 定：精选放第一排）。
           val songlists = home.heroes.map { it.songlist } + home.recommendations
+          // 混排海报行（Yang 2026-12-20 定版，照 QQ音乐）：原来每日30首 / 猜你喜欢
+          // 各占一整行歌曲卡，合并成一排横滑海报，每张类型不同，点海报进对应页面。
+          // 数据每次打开实时拉，拉不到用上次的；没数据的种类不出卡，不重复填数。
+          val mixedCards = buildMixedCardsTv(
+            guessTracks = guessTracks,
+            daily30 = home.daily30,
+            recommendations = home.recommendations,
+            hotSingerPic = hotSingers.firstOrNull()?.picURL,
+            hasSingers = hotSingers.isNotEmpty(),
+            albumCard = albumCard,
+            homeSources = settings.homeSources,
+            boardCovers = boardCovers,
+            onOpenDetail = { title, subtitle, tracks ->
+              detail = DetailView(title, subtitle, tracks)
+            },
+            onOpenBoard = { board -> openBoard(board) },
+            onOpenSonglist = { info -> openSonglist(info) },
+            onOpenSingers = { browseSingers = true },
+          )
+          if (mixedCards.isNotEmpty()) {
+            // 标题与海报行同一 item（Yang 2026-12-23：向下再向上标题被切）：
+            // 焦点回到海报行时标题跟着完整显示。
+            item(key = "mixed_row", span = { GridItemSpan(maxLineSpan) }) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              SectionHeader("精选推荐", null)
+              androidx.compose.foundation.lazy.LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+              ) {
+                itemsIndexed(mixedCards, key = { _, it -> "mixed_${it.kind.name}" }) { _, card ->
+                  val cardKey = "mixed_${card.kind.name}"
+                  MixedPosterCardTv(
+                    card = card.copy(onClick = {
+                      // 浮层关掉后焦点回这张卡：入口 key 按种类记。
+                      when (card.kind) {
+                        MixedKind.SINGERS -> browseEntryKey = cardKey
+                        else -> detailEntryKey = cardKey
+                      }
+                      card.onClick()
+                    }),
+                    cardWidth = posterW,
+                    modifier = restore.modifierFor(cardKey),
+                  )
+                }
+              }
+              }
+            }
+          }
           // 歌手入口：圆形头像横排预览，点“查看全部”进歌手浏览页（地区 tab + 头像网格）。
           if (hotSingers.isNotEmpty()) {
-            item(key = "singer_header", span = { GridItemSpan(maxLineSpan) }) {
-              SectionHeader("歌手", SINGER_CYCLE_LABEL)
-            }
+            // 歌手标题并入歌手行 item，理由同精选推荐。
             // 歌手行：一排 8 个圆头像 + 末尾一张“查看全部”卡片，共 9 张（Yang 2026-11-29 定，
             // 原来“查看全部”在右上角，按上过去麻烦；放行末尾往右按就到了）。头像 72.dp，
             // 卡片宽按行宽算（9 张 + 8 个间距 + 两边 padding），不滚动；统计行不显示，
             // 行高压到 114.dp 左右，别把下面挤下去。列表里不到 8 个时有几个放几个。
             item(key = "singer_row", span = { GridItemSpan(maxLineSpan) }) {
               val singerCardWidth = (maxWidth - 8.dp - 14.dp * 8) / 9
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              SectionHeader("歌手", SINGER_CYCLE_LABEL)
               Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -317,55 +375,10 @@ private fun RecommendGrid(
                   avatarSize = 72.dp,
                 )
               }
-            }
-          }
-          item(key = "stats_row", span = { GridItemSpan(maxLineSpan) }) { StatsRow(onNavigate) }
-          // 混排海报行（Yang 2026-12-20 定版，照 QQ音乐）：原来每日30首 / 猜你喜欢
-          // 各占一整行歌曲卡，合并成一排横滑海报，每张类型不同，点海报进对应页面。
-          // 数据每次打开实时拉，拉不到用上次的；没数据的种类不出卡，不重复填数。
-          val mixedCards = buildMixedCardsTv(
-            guessTracks = guessTracks,
-            daily30 = home.daily30,
-            recommendations = home.recommendations,
-            hotSingerPic = hotSingers.firstOrNull()?.picURL,
-            hasSingers = hotSingers.isNotEmpty(),
-            albumCard = albumCard,
-            homeSources = settings.homeSources,
-            boardCovers = boardCovers,
-            onOpenDetail = { title, subtitle, tracks ->
-              detail = DetailView(title, subtitle, tracks)
-            },
-            onOpenBoard = { board -> openBoard(board) },
-            onOpenSonglist = { info -> openSonglist(info) },
-            onOpenSingers = { browseSingers = true },
-          )
-          if (mixedCards.isNotEmpty()) {
-            item(key = "mixed_header", span = { GridItemSpan(maxLineSpan) }) {
-              SectionHeader("精选推荐", null)
-            }
-            item(key = "mixed_row", span = { GridItemSpan(maxLineSpan) }) {
-              androidx.compose.foundation.lazy.LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-              ) {
-                itemsIndexed(mixedCards, key = { _, it -> "mixed_${it.kind.name}" }) { _, card ->
-                  val cardKey = "mixed_${card.kind.name}"
-                  MixedPosterCardTv(
-                    card = card.copy(onClick = {
-                      // 浮层关掉后焦点回这张卡：入口 key 按种类记。
-                      when (card.kind) {
-                        MixedKind.SINGERS -> browseEntryKey = cardKey
-                        else -> detailEntryKey = cardKey
-                      }
-                      card.onClick()
-                    }),
-                    cardWidth = posterW,
-                    modifier = restore.modifierFor(cardKey),
-                  )
-                }
               }
             }
           }
+          item(key = "stats_row", span = { GridItemSpan(maxLineSpan) }) { StatsRow(onNavigate) }
           // 推荐歌单放最后：每平台的第一张（heroes）+ 其余推荐，全部摊平成卡片网格，能往下滚。
           if (songlists.isNotEmpty()) {
             item(key = "songlist_header", span = { GridItemSpan(maxLineSpan) }) {
@@ -425,7 +438,7 @@ private fun RecommendGrid(
 
 @Composable
 private fun StatsRow(onNavigate: (NavSection) -> Unit) {
-  val played by appContainer.libraryStore.history.collectAsState()
+  val playedCount by appContainer.libraryStore.playedCount.collectAsState()
   val loved by appContainer.libraryStore.love.collectAsState()
   Row(
     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -433,7 +446,7 @@ private fun StatsRow(onNavigate: (NavSection) -> Unit) {
   ) {
     StatTile(
       label = "已播",
-      count = played.tracks.size,
+      count = playedCount.toInt(),
       picURL = StatThumbs.PLAYED,
       modifier = Modifier.weight(1f),
     ) { onNavigate(NavSection.Library) }

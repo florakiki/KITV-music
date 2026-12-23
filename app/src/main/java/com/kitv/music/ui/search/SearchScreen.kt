@@ -234,6 +234,36 @@ fun SearchScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
                 }
             }
             Spacer(Modifier.padding(top = 12.dp))
+            // 删除/清空/搜索放输入框正下方一排（Yang 2026-12-23：放最底部贴边切、
+            // 不协调），焦点从输入框往下先到这排，再到分类 tab 和键盘。
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.kitv.music.ui.components.TvPill(
+                    onClick = { if (query.isNotEmpty()) query = query.dropLast(1) },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Box(Modifier.size(width = 92.dp, height = 38.dp), contentAlignment = Alignment.Center) {
+                        Text("删除", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                com.kitv.music.ui.components.TvPill(
+                    onClick = { query = "" },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Box(Modifier.size(width = 92.dp, height = 38.dp), contentAlignment = Alignment.Center) {
+                        Text("清空", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                com.kitv.music.ui.components.TvPill(
+                    onClick = { runSearch() },
+                    selected = true,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Box(Modifier.size(width = 92.dp, height = 38.dp), contentAlignment = Alignment.Center) {
+                        Text("搜索", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            Spacer(Modifier.padding(top = 12.dp))
             // 2026-11-27（Yang 定）：分类 tab（全部 / 单曲 / 专辑 / 歌单 / 歌手）挪到输入
             // 关键词的正下方——输完词手指不用跑到右边去，在左边一排就能点筛选，好操作。
             // tabRowFocus 还是挂第一个 tab 上：结果列表第 0 行按上回来仍落它上面。
@@ -245,6 +275,7 @@ fun SearchScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
                 onClear = { query = "" },
                 onConfirm = { runSearch() },
                 confirmLabel = "搜索",
+                showActions = false,
             )
         }
 
@@ -1591,7 +1622,7 @@ fun AllAlbumsOverlay(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp, start = 4.dp, end = 4.dp),
                 ) {
                     gridItemsIndexed(albums, key = { _, it -> "${it.source.key}_${it.id}" }) { index, album ->
                         val albumKey = "${album.source.key}_${album.id}"

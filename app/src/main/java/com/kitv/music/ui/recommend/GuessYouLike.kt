@@ -24,6 +24,7 @@ suspend fun buildGuessYouLike(
     homeSources: Set<SourceID>,
     history: List<Track>,
     loved: List<Track>,
+    rotateSeed: Int = 0,
 ): List<Track> {
     val knownIds = (history.map { it.id } + loved.map { it.id }).toHashSet()
     // 歌手计数：历史取前 100 首 + 全部收藏；“周杰伦 / 林俊杰”这种合唱拆成两个人各记一次。
@@ -33,21 +34,27 @@ suspend fun buildGuessYouLike(
             .filter { it.isNotEmpty() && it != "未知" && it != "未知歌手" }
             .forEach { singerCount[it] = (singerCount[it] ?: 0) + 1 }
     }
-    val topSingers = singerCount.entries.sortedByDescending { it.value }.take(3).map { it.key }
+    // 电台私人推荐轮换（Yang 2026-12-23）：常听歌手取前 6 个，按轮次滑窗取 3 个，
+    // 搜的页码也轮换，每次点听到的歌手组合和歌都不一样；推荐页 rotateSeed=0 保持原样。
+    val ranked = singerCount.entries.sortedByDescending { it.value }.take(6).map { it.key }
+    val topSingers = if (ranked.size <= 3 || rotateSeed == 0) ranked.take(3)
+        else List(3) { ranked[(rotateSeed + it) % ranked.size] }
     if (topSingers.isNotEmpty()) {
         // 第二十四轮：3 个歌手一起查（以前是串行逐个 searchAll，每个都要等最慢的那个
         // 平台）。结果仍按歌手顺序合并、去重逻辑不变，出来的列表和以前一样。
         val results: List<List<Track>> = coroutineScope {
             topSingers.map { name ->
-                async { runCatching { catalogs.searchAll(name, 1) }.getOrDefault(emptyList()) }
+                async { runCatching { catalogs.searchAll(name, 1 + rotateSeed % 3) }.getOrDefault(emptyList()) }
             }.awaitAll()
         }
         val out = mutableListOf<Track>()
+        // 轮换时每位歌手的结果先打乱再拼，不每次都从同一首开始。
+        val orderedResults = if (rotateSeed == 0) results else results.map { it.shuffled() }
         val seenIds = HashSet<String>()
         val seenKeys = HashSet<String>()
         for ((index, name) in topSingers.withIndex()) {
             if (out.size >= 30) break
-            for (t in results[index]) {
+            for (t in orderedResults[index]) {
                 if (out.size >= 30) break
                 if (t.id in knownIds || !seenIds.add(t.id)) continue
                 // 只要这个歌手的歌：searchAll 是跨平台拼的，混进来的同名无关结果不要。
@@ -58,11 +65,11 @@ suspend fun buildGuessYouLike(
         }
         if (out.isNotEmpty()) return out
     }
-    return hotFallback(boards, homeSources)
+    return hotFallback(boards, homeSources, rotateSeed)
 }
 
 /** 热门兜底：各平台热歌榜并行拉，先回来的有货那家就用；全空才回空。 */
-private suspend fun hotFallback(boards: Boards, homeSources: Set<SourceID>): List<Track> {
+private suspend fun hotFallback(boards: Boards, homeSources: Set<SourceID>, rotateSeed: Int = 0): List<Track> {
     val bangid = mapOf(
         SourceID.TX to "26",
         SourceID.KG to "8888",
@@ -86,7 +93,7 @@ private suspend fun hotFallback(boards: Boards, homeSources: Set<SourceID>): Lis
             }
             if (got.isNotEmpty()) {
                 pending.forEach { it.cancel() }
-                return@coroutineScope got.take(30)
+                return@coroutineScope if (rotateSeed == 0) got.take(30) else got.shuffled().take(30)
             }
             pending.removeAll { it.isCompleted }
         }

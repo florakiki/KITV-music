@@ -97,6 +97,7 @@ fun MobileHomeScreen(
     val settings by appContainer.settingsStore.settings.collectAsState()
     val home by appContainer.homeStore.state.collectAsState()
     val history by appContainer.libraryStore.history.collectAsState()
+    val playedCount by appContainer.libraryStore.playedCount.collectAsState()
     // 猜你喜欢：本机播放历史 + 收藏推（见 GuessYouLike.kt），没历史时热门榜兜底。
     // 只读 libraryStore 的 StateFlow，不改它；历史 / 收藏 / 启用的音源一变就重算（电视端同款接法）。
     val loved by appContainer.libraryStore.love.collectAsState()
@@ -268,24 +269,21 @@ fun MobileHomeScreen(
                         Spacer(Modifier.height(8.dp))
                     }
                 }
+                // 已播 / 收藏条（Yang 2026-12-23：精选第一排，歌手和已播收藏放下面）
                 item {
-                    SectionHeader("推荐歌单", actionLabel = null) {}
-                }
-                if (home.isLoading && home.recommendations.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = AppColors.BrandPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        listOf("已播" to playedCount.toInt(), "收藏" to loved.tracks.size).forEach { (label, count) ->
+                            Row(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
+                                    .background(AppColors.Card).clickable(onClick = onOpenMine)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(label, color = AppColors.TextSecondary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                Text("$count", color = AppColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                    }
-                } else if (home.recommendations.isEmpty()) {
-                    item {
-                        Text("推荐歌单拉取失败，下拉不了——点右上角刷新试试，或检查网络。", color = AppColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
-                    }
-                } else {
-                    // “查看全部”当成最后一张卡片，和推荐歌单一块按列数分行（null 占位）。
-                    items((home.recommendations.map { it as SonglistInfo? } + null).chunked(columns)) { row ->
-                        SonglistRow(row, columns, onOpenSonglist, onViewAll = { tab = 1 })
-                        Spacer(Modifier.height(12.dp))
                     }
                 }
                 // 歌手入口：圆形头像横排预览，点“查看全部”进歌手浏览页（地区 tab + 头像网格）。
@@ -376,6 +374,26 @@ fun MobileHomeScreen(
                             onOpenPlayer()
                         },
                     )
+                }
+                item {
+                    SectionHeader("推荐歌单", actionLabel = null) {}
+                }
+                if (home.isLoading && home.recommendations.isEmpty()) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = AppColors.BrandPrimary)
+                        }
+                    }
+                } else if (home.recommendations.isEmpty()) {
+                    item {
+                        Text("推荐歌单拉取失败，下拉不了——点右上角刷新试试，或检查网络。", color = AppColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                } else {
+                    // “查看全部”当成最后一张卡片，和推荐歌单一块按列数分行（null 占位）。
+                    items((home.recommendations.map { it as SonglistInfo? } + null).chunked(columns)) { row ->
+                        SonglistRow(row, columns, onOpenSonglist, onViewAll = { tab = 1 })
+                        Spacer(Modifier.height(12.dp))
+                    }
                 }
             }
             1 -> {

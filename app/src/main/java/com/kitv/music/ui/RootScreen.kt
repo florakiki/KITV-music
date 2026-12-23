@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
 import com.kitv.music.ui.leaderboard.LeaderboardScreen
 import com.kitv.music.ui.library.LibraryScreen
 import com.kitv.music.ui.player.PlayerScreen
+import com.kitv.music.ui.radio.RadioScreen
 import com.kitv.music.ui.recommend.RecommendScreen
 import com.kitv.music.ui.search.SearchScreen
 import com.kitv.music.ui.settings.SettingsScreen
@@ -71,6 +72,7 @@ import com.kitv.music.playback.update.UpdateState
  * 搜索（跟排行榜那条路一样）。返回 true 表示已请求（调用方把按键吃掉）。
  */
 val LocalTopBarFocus = staticCompositionLocalOf<(() -> Boolean)?> { null }
+
 
 @Composable
 fun RootScreen(modifier: Modifier = Modifier) {
@@ -139,7 +141,8 @@ fun RootScreen(modifier: Modifier = Modifier) {
             .distinctUntilChanged()
     }.collectAsState(initial = NavPlaybackBits(null, false))
 
-    LaunchedEffect(Unit) { runCatching { recommendFocus.requestFocus() } }
+    // 冷启动/进 App 焦点落在推荐页第一张卡（Yang 2026-12-23），不在顶栏；
+    // RecommendScreen 初始焦点负责落卡，顶栏「推荐」靠 selected 高亮。
 
     // 诊断记录：记当前在哪个页面（崩溃时写进诊断文件）。
     LaunchedEffect(section, showPlayer, showExitDialog) {
@@ -240,6 +243,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                     val openPlayer = { showPlayer = true }
                     when (section) {
                         NavSection.Recommend -> RecommendScreen(onNavigate = { section = it }, onOpenPlayer = openPlayer)
+                        NavSection.Radio -> RadioScreen(onOpenPlayer = openPlayer)
                         NavSection.Search -> SearchScreen(onOpenPlayer = openPlayer)
                         NavSection.Leaderboard -> LeaderboardScreen(onOpenPlayer = openPlayer)
                         NavSection.Songlist -> SonglistScreen(onOpenPlayer = openPlayer)

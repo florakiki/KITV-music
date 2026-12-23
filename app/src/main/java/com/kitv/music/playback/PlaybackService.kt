@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
@@ -27,10 +28,14 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import androidx.media3.common.MediaItem
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.kitv.music.di.CrashDiagnostics
@@ -55,13 +60,18 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
  * 这个进程里只初始化播放器：Application.onCreate 在 :playback 里直接 return，
  * 不建容器、不初始化 QuickJS、不跑 bootstrap（见 App.kt）。
  */
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     companion object {
         /** 主进程 → :playback 的自定义命令（SessionCommand.customAction）。 */
         const val CMD_SET_FORCE_SOFTWARE_DECODING = "com.kitv.music.playback.SET_FORCE_SOFTWARE_DECODING"
         const val CMD_SET_GAIN_ENABLED = "com.kitv.music.playback.SET_GAIN_ENABLED"
         const val CMD_REGISTER_LEVEL_MESSENGER = "com.kitv.music.playback.REGISTER_LEVEL_MESSENGER"
+        /** 车机三行元数据覆盖：主进程把歌词行/歌名歌手/专辑/封面发过来，
+         *  本进程只改对外暴露的 mediaMetadata，不换 MediaItem（换 item 会
+         *  重置车机封面句柄，AVRCP 海报一直通用图标；做法参考开源
+         *  AnhePlayer-Mobile 的 BluetoothLyricsController 包装层思路）。 */
+        const val CMD_SET_CAR_METADATA = "com.kitv.music.playback.SET_CAR_METADATA"
 
         /** :playback → 主进程的广播命令：车机 / 蓝牙耳机的上一首、下一首。
          *  队列在主进程（PlaybackController），ExoPlayer 里永远只有一首，
@@ -72,17 +82,30 @@ class PlaybackService : MediaSessionService() {
         /** 命令参数：开关值 / 音量 Messenger。 */
         const val ARG_ENABLED = "enabled"
         const val ARG_MESSENGER = "messenger"
+        const val ARG_CAR_TRACK_ID = "carTrackId"
+        const val ARG_CAR_TITLE = "carTitle"
+        const val ARG_CAR_ARTIST = "carArtist"
+        const val ARG_CAR_ALBUM = "carAlbum"
+        const val ARG_CAR_ARTWORK = "carArtwork"
 
         /** :playback → 主进程的音量消息（Messenger.what）。 */
         const val MSG_AUDIO_LEVEL = 1
         const val ARG_LEVEL = "level"
 
         private const val TAG = "PlaybackService"
+        const val LIBRARY_ROOT_ID = "kitv_root"
         /** 音量回推节流：音频线程 ~50Hz 回调，只推 10Hz，免得 Binder 刷屏。 */
         private const val LEVEL_THROTTLE_MS = 100L
     }
 
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
+    private var sessionPlayer: QueueForwardingPlayer? = null
+    /** 车机元数据覆盖（主进程 CMD_SET_CAR_METADATA 喂）：三行文字 + 封面字节。 */
+    @Volatile private var carTrackId: String? = null
+    @Volatile private var carTitle: String? = null
+    @Volatile private var carArtist: String? = null
+    @Volatile private var carAlbum: String? = null
+    @Volatile private var carArtwork: ByteArray? = null
     private var player: ExoPlayer? = null
     /** 增益（第四十轮，1.0.10）：+3dB，有开关。GainAudioProcessor 默认就是开的
      *  （见 [GainAudioProcessor.enabled]），建播放器时直接挂进音频链；主进程把
@@ -165,9 +188,11 @@ class PlaybackService : MediaSessionService() {
             }
         })
         mediaSession = runCatching {
-            MediaSession.Builder(this, QueueForwardingPlayer(exoPlayer))
-                .setCallback(SessionCallback())
-                .build()
+            MediaLibrarySession.Builder(
+                this,
+                QueueForwardingPlayer(exoPlayer).also { sessionPlayer = it },
+                SessionCallback(),
+            ).build()
         }.getOrElse { e ->
             android.util.Log.e(TAG, "MediaSession build failed", e)
             CrashDiagnostics.recordPlaybackServiceStart(
@@ -178,7 +203,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
 
     override fun onDestroy() {
         mediaSession?.run {
@@ -231,6 +256,51 @@ class PlaybackService : MediaSessionService() {
      * 自带步进，单曲内 seek 本来就通。
      */
     private inner class QueueForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+        private val sessionListeners =
+            java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+
+        override fun addListener(listener: Player.Listener) {
+            sessionListeners.add(listener)
+            super.addListener(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            sessionListeners.remove(listener)
+            super.removeListener(listener)
+        }
+
+        /** 对外元数据：有车机覆盖就套三行文字+封面，MediaItem 本身不动。 */
+        override fun getMediaMetadata(): MediaMetadata {
+            val base = super.getMediaMetadata()
+            val title = carTitle ?: return base
+            return base.buildUpon()
+                .setTitle(title)
+                .setDisplayTitle(title)
+                .setArtist(carArtist)
+                .setSubtitle(carArtist)
+                .setAlbumTitle(carAlbum)
+                // 清掉远程 Uri，只留字节封面（见 PlaybackController 同处注释）。
+                .setArtworkUri(null)
+                .apply {
+                    carArtwork?.let {
+                        setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    }
+                }
+                .build()
+        }
+
+        /** 覆盖变化时通知 session 监听者刷新元数据（车机/通知栏）。 */
+        fun notifyCarMetadataChanged() {
+            val effective = mediaMetadata
+            sessionListeners.forEach { it.onMediaMetadataChanged(effective) }
+            val events = Player.Events(
+                androidx.media3.common.FlagSet.Builder()
+                    .add(Player.EVENT_MEDIA_METADATA_CHANGED)
+                    .build(),
+            )
+            sessionListeners.forEach { it.onEvents(this, events) }
+        }
+
         override fun getAvailableCommands(): Player.Commands =
             super.getAvailableCommands().buildUpon()
                 .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -252,7 +322,67 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** 主进程发来的自定义命令：强制软件解码、增益开关、注册音量 Messenger。 */
-    private inner class SessionCallback : MediaSession.Callback {
+    private inner class SessionCallback : MediaLibrarySession.Callback {
+        // 浏览通道（车机 AVRCP 封面句柄走这条：GetItemAttributes NowPlaying
+        // 带 COVER_ART_HANDLE，再 OBEX 取图）。只声明 MediaSessionService 时
+        // 浏览位为假，车机只走 GetElementAttributes 拿文字、永远不请求封面，
+        // 海报就是通用图标（Yang 奔驰实测）。给最小曲库：根 + 当前歌一首，
+        // 元数据带字节封面。做法参考 media3 MediaLibraryService 官方示例。
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(
+                LibraryResult.ofItem(
+                    MediaItem.Builder()
+                        .setMediaId(LIBRARY_ROOT_ID)
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle("KITV音乐")
+                                .setIsBrowsable(true)
+                                .setIsPlayable(false)
+                                .build(),
+                        )
+                        .build(),
+                    params,
+                ),
+            )
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Futures.immediateFuture(
+                LibraryResult.ofItemList(
+                    if (parentId == LIBRARY_ROOT_ID) {
+                        ImmutableList.copyOf(listOfNotNull(currentLibraryItem()))
+                    } else {
+                        ImmutableList.of()
+                    },
+                    params,
+                ),
+            )
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val item = currentLibraryItem()?.takeIf { it.mediaId == mediaId }
+            return Futures.immediateFuture(
+                if (item != null) {
+                    LibraryResult.ofItem(item, null)
+                } else {
+                    LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                },
+            )
+        }
+
         /**
          * 媒体按键（车机中控/方向盘、蓝牙耳机经 AVRCP 发来的 KEYCODE_MEDIA_*）。
          * 上一首/下一首在这里明确接住转发回主进程并吞掉事件，不靠 media3
@@ -309,9 +439,49 @@ class PlaybackService : MediaSessionService() {
                     levelMessenger = args.getParcelable(ARG_MESSENGER)
                     Log.d(TAG, "level messenger registered")
                 }
+                CMD_SET_CAR_METADATA -> {
+                    val trackId = args.getString(ARG_CAR_TRACK_ID)
+                    val trackChanged = trackId != carTrackId
+                    if (trackChanged) {
+                        carTrackId = trackId
+                        carArtwork = null
+                    }
+                    carTitle = args.getString(ARG_CAR_TITLE)
+                    carArtist = args.getString(ARG_CAR_ARTIST)
+                    carAlbum = args.getString(ARG_CAR_ALBUM)
+                    val incoming = args.getByteArray(ARG_CAR_ARTWORK)
+                    val artworkChanged = incoming != null &&
+                        (carArtwork == null || !incoming.contentEquals(carArtwork))
+                    if (incoming != null) carArtwork = incoming
+                    if (trackChanged || artworkChanged) {
+                        Log.d(
+                            TAG,
+                            "car metadata track=$trackId artwork=${carArtwork?.size ?: 0} bytes",
+                        )
+                        // 通知浏览方（车机）曲库变了，重新取封面句柄。
+                        runCatching {
+                            mediaSession?.notifyChildrenChanged(LIBRARY_ROOT_ID, 1, null)
+                        }
+                    }
+                    sessionPlayer?.notifyCarMetadataChanged()
+                }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
+    }
+
+    /** 曲库里的当前歌：元数据用对外覆盖版（带字节封面），供车机浏览取封面句柄。 */
+    private fun currentLibraryItem(): MediaItem? {
+        val p = sessionPlayer ?: return null
+        val item = runCatching { p.currentMediaItem }.getOrNull() ?: return null
+        return item.buildUpon()
+            .setMediaMetadata(
+                p.mediaMetadata.buildUpon()
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build(),
+            )
+            .build()
     }
 
     /** FFmpeg 库在电视上的实际可用情况（下次诊断直接看这条，不用猜 FFmpeg 有没有在用）。 */

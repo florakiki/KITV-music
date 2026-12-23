@@ -302,7 +302,7 @@ private fun PlaylistGrid(
         columns = GridCells.Fixed(5),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp, start = 4.dp, end = 4.dp),
         modifier = Modifier
             .fillMaxSize()
             .focusProperties {
@@ -622,7 +622,7 @@ private fun DownloadedTab(
                 exit = { dir -> if (dir == FocusDirection.Up) upFocus else FocusRequester.Default }
             },
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp),
     ) {
         if (active.isNotEmpty()) {
             item {

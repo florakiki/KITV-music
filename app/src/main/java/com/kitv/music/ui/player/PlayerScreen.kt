@@ -1714,7 +1714,7 @@ private fun MvQueueDrawer(
   ) {
     // 咖啡屋配色（Yang 2026-12-14：白底面板跟咖啡屋不搭）：深棕半透明透出一点底图，
     // 米白字、当前歌琥珀金（跟底部栏 WaveformAmber 一个色）。位置/大小/遥控不动。
-    Box(modifier = Modifier.fillMaxHeight().width(360.dp).background(AppColors.BgPanel.copy(alpha = 0.92f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
+    Box(modifier = Modifier.fillMaxHeight().padding(vertical = 20.dp, horizontal = 16.dp).width(360.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).background(AppColors.BgPanel.copy(alpha = 0.92f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
       Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
           "播放队列 (${queue.size})",
@@ -1727,6 +1727,7 @@ private fun MvQueueDrawer(
         LazyColumn(
           state = listState,
           verticalArrangement = Arrangement.spacedBy(6.dp),
+          contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
           modifier = Modifier.fillMaxSize(),
         ) {
           itemsIndexed(queue, key = { i, _ -> rowKeys[i] }) { idx, track ->

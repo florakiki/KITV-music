@@ -86,7 +86,7 @@ fun SonglistScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
     // the grid alive (state, focus, fetched lists), so back-navigation is instant and preserves
     // the selection.
     Box(modifier = modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(top = 16.dp, bottom = 8.dp)) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(tags) { t ->
                     TvPill(onClick = { tag = t }, selected = tag.id == t.id && tag.name == t.name) { Text(t.name, fontSize = 12.sp) }
@@ -105,6 +105,7 @@ fun SonglistScreen(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
                     // focusRestorer（节点脱离时抛 IllegalStateException，2026-11-26 闪退根因）。
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 10.dp, bottom = 40.dp, start = 4.dp, end = 4.dp),
                 ) {
                     items(uniqueLists, key = { it.id }) { sl ->
                         val cardKey = "${sl.source.key}_${sl.id}"

@@ -84,7 +84,7 @@ fun TopNav(
     // 胶囊宽度不能超过 (可用宽 − 中间 6 个 tab 宽约 430.dp)/2，否则窄屏上会盖住 tab
     // （第二十二轮的 bug：胶囊被进度条撑满整行，logo 和 tab 全被盖在下面）。
     BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp).focusGroup()) {
-        val capsuleMaxW = ((maxWidth - 430.dp) / 2 - 8.dp).coerceAtLeast(190.dp)
+        val capsuleMaxW = ((maxWidth - 500.dp) / 2 - 8.dp).coerceAtLeast(190.dp)
         // Left: brand
         Brand(modifier = Modifier.align(Alignment.CenterStart))
 
@@ -97,6 +97,7 @@ fun TopNav(
             NavItem("推荐", active == NavSection.Recommend, focusRequester = recommendFocusRequester) {
                 onSelect(NavSection.Recommend)
             }
+            NavItem("电台", active == NavSection.Radio) { onSelect(NavSection.Radio) }
             NavItem("排行榜", active == NavSection.Leaderboard) { onSelect(NavSection.Leaderboard) }
             NavItem("歌单", active == NavSection.Songlist) { onSelect(NavSection.Songlist) }
             NavItem("我的列表", active == NavSection.Library) { onSelect(NavSection.Library) }

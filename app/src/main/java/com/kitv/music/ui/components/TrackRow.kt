@@ -252,7 +252,7 @@ fun TrackList(
     tracks: List<Track>,
     modifier: Modifier = Modifier,
     nowPlayingId: String? = null,
-    contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
+    contentPadding: PaddingValues = PaddingValues(top = 16.dp, bottom = 40.dp),
     initialFocus: Boolean = false,
     showDownloadedBadge: Boolean = false,
     /** Non-null ⇒ every row gets a delete button (从歌单移除 / 删除播放历史 …). */
