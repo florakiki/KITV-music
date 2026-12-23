@@ -41,13 +41,45 @@
         android:name=".MainActivity"
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|navigation"
         android:launchMode="singleTask"
+        android:exported="true" />
+
+      <!-- 启动图跟主题：三个入口 alias 各带主题静态图，App 按存的主题只启用一个。 -->
+      <activity-alias
+        android:name=".MainActivityDeepBlue"
+        android:targetActivity=".MainActivity"
+        android:theme="@style/AppTheme.SplashDeepBlue"
+        android:enabled="true"
         android:exported="true">
         <intent-filter>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
         </intent-filter>
-      </activity>
+      </activity-alias>
+      <activity-alias
+        android:name=".MainActivityAmber"
+        android:targetActivity=".MainActivity"
+        android:theme="@style/AppTheme.SplashAmber"
+        android:enabled="false"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent-filter>
+      </activity-alias>
+      <activity-alias
+        android:name=".MainActivityGreen"
+        android:targetActivity=".MainActivity"
+        android:theme="@style/AppTheme.SplashGreen"
+        android:enabled="false"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent-filter>
+      </activity-alias>
 
       <!-- 第十五轮：播放器跑在这个 :playback 独立进程里。解码器原生闪退（SIGSEGV）
            只杀这个进程，主进程还活着，能重启播放、换源、跳下一首，App 不退桌面。 -->

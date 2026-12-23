@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 静态启动图（Yang 2026-12-23：点开先全屏深蓝再跳启动图）：
+     窗口背景直接用深蓝青激光启动图，进程起来前系统显示的就是这张图，
+     Compose 第一帧同图无缝接上，不先纯色深蓝再跳图。
+     电视横图/手机竖图同名资源 flavor 覆盖。非深蓝青主题静态图仍是这张，
+     进 App 后按存的主题换对应激光图。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <bitmap
+            android:src="@drawable/splash_laser_green"
+            android:gravity="fill" />
+    </item>
+</layer-list>

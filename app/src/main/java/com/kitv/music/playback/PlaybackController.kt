@@ -112,6 +112,8 @@ class PlaybackController(
 
     /** 进 MV 前音频播到的位置，退出 MV 恢复用。 */
     private var mvResumePositionMs: Long = 0
+    private var pendingResumePositionMs: Long = 0
+    private var pendingResumeTrackId: String? = null
     private var mvResumeTrackId: String? = null
     /** 退出 MV 后等音频 READY 再 seek 的目标（解析是异步的，立刻 seek 没用）。 */
     private var pendingSeekMs: Long = 0
@@ -565,7 +567,10 @@ class PlaybackController(
         return PlaybackSnapshot(
             queue = s.queue,
             currentIndex = s.index,
-            wasPlaying = s.isPlaying,
+            // 解析中也算在播意图：冷启动恢复续播解析还没完成就退出/被杀，
+            // 不能把 wasPlaying 存成 false，下次进来就不续播了。
+            wasPlaying = s.isPlaying || s.resolving,
+            positionMs = (player?.currentPosition ?: s.positionMs).coerceAtLeast(0),
             repeatModeOrdinal = s.repeatMode.ordinal,
             shuffle = s.shuffle,
         )
@@ -578,7 +583,9 @@ class PlaybackController(
         _state.value = _state.value.copy(repeatMode = mode, shuffle = s.shuffle)
         if (s.queue.isEmpty() || s.currentIndex !in s.queue.indices) return
         // Stage the queue without auto-play first, so the UI shows the track immediately.
-        _state.value = _state.value.copy(queue = s.queue, index = s.currentIndex, isPlaying = false)
+        _state.value = _state.value.copy(queue = s.queue, index = s.currentIndex, isPlaying = false, positionMs = s.positionMs)
+        pendingResumePositionMs = s.positionMs
+        pendingResumeTrackId = s.queue[s.currentIndex].id
         if (s.wasPlaying) {
             // 上次播到一半原生闪退过的歌（:playback 死了），这次启动别再自动播它，
             // 否则一启动就又死一次。跳到下一首；整单就这一首时停在原地等用户点。
@@ -790,8 +797,18 @@ class PlaybackController(
                     chosen.quality.displayName,
                 )
             }
-            remote.setMediaItem(item)
+            // 冷启动恢复：带起始位置装媒体项，seek 到退出时存的位置接着播，不从头。
+            // （prepare 后 seekTo 在远程播放器上会被重置，必须用 setMediaItem 带位置。）
+            val resumeMs = if (pendingResumeTrackId == track.id) pendingResumePositionMs else 0L
+            if (resumeMs > 0) {
+                remote.setMediaItem(item, resumeMs)
+                _state.value = _state.value.copy(positionMs = resumeMs)
+            } else {
+                remote.setMediaItem(item)
+            }
             remote.prepare()
+            pendingResumePositionMs = 0
+            pendingResumeTrackId = null
             // 封面若已下载好（缓存/竞态先到），立刻带封面刷新一次，别等换句。
             refreshCarMetadata(force = true)
             // 角标校正：2026-11-26 音质核对——脚本只回一个 URL、不回它实际用的档位，

@@ -62,6 +62,31 @@ class MainActivity : ComponentActivity() {
         controller.isAppearanceLightNavigationBars = !night
     }
 
+    /** 启动入口 alias 跟主题：只启用当前主题那个，下次冷启动第一帧就是对应激光图。 */
+    private fun syncSplashAlias() {
+        val target = when (AppColors.palette) {
+            AppPalette.AMBER_NIGHT -> ".MainActivityAmber"
+            AppPalette.LIGHT_QQ -> ".MainActivityGreen"
+            AppPalette.DEEP_BLUE -> ".MainActivityDeepBlue"
+        }
+        runCatching {
+            listOf(".MainActivityDeepBlue", ".MainActivityAmber", ".MainActivityGreen").forEach { name ->
+                packageManager.setComponentEnabledSetting(
+                    android.content.ComponentName(packageName, packageName + name),
+                    if (name == target) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            }
+        }
+    }
+
+    override fun onStop() {
+        // 退出/切后台存一次当前歌+位置+队列（Yang 2026-12-23 续播）。
+        runCatching { App.container.saveSnapshotNow() }
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内置诊断记录：抓未捕获的 Kotlin 层异常，连同页面/焦点/按键/播歌写进本机文件
@@ -101,6 +126,7 @@ class MainActivity : ComponentActivity() {
             android.graphics.drawable.ColorDrawable(AppColors.BgDeep.toArgb()),
         )
         applySystemBars()
+        syncSplashAlias()
         setContent {
             run {
                 val settings by App.container.settingsStore.settings.collectAsState()
@@ -118,6 +144,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     applySystemBars()
+                    syncSplashAlias()
                 }
             }
             // Keep the screen awake while audio/video is playing.

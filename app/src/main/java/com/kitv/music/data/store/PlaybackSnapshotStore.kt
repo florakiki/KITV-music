@@ -19,6 +19,8 @@ data class PlaybackSnapshot(
     val wasPlaying: Boolean = false,
     val repeatModeOrdinal: Int = 1, // RepeatMode.ALL
     val shuffle: Boolean = false,
+    // 当前歌播放位置（Yang 2026-12-23：播20秒退出再进来要接着播）。
+    val positionMs: Long = 0,
 )
 
 class PlaybackSnapshotStore(context: Context) {

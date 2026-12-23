@@ -427,7 +427,7 @@ class AppContainer(val appContext: Context) {
             // already coalesces the high-frequency position ticks since we only project the three
             // fields that matter here.
             playbackController.state
-                .map { Triple(it.queue.map { t -> t.id }, it.index, it.isPlaying) }
+                .map { listOf(it.queue.map { t -> t.id }.hashCode(), it.index, if (it.isPlaying || it.resolving) 1 else 0, (it.positionMs / 5000).toInt()) }
                 .distinctUntilChanged()
                 .onEach { playbackSnapshotStore.save(playbackController.snapshot()) }
                 .launchIn(appScope)

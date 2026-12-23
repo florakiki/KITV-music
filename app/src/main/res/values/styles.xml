@@ -9,4 +9,16 @@
         <item name="android:defaultFocusHighlightEnabled" tools:targetApi="o">false</item>
     </style>
 
+    <!-- 启动图跟主题（Yang 2026-12-23）：三个 activity-alias 各带一张静态激光图，
+         切换主题时启用对应 alias，第一帧就是对应主题图，不先深蓝再跳。 -->
+    <style name="AppTheme.SplashDeepBlue" parent="AppTheme">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+    <style name="AppTheme.SplashAmber" parent="AppTheme">
+        <item name="android:windowBackground">@drawable/splash_background_amber</item>
+    </style>
+    <style name="AppTheme.SplashGreen" parent="AppTheme">
+        <item name="android:windowBackground">@drawable/splash_background_green</item>
+    </style>
+
 </resources>
